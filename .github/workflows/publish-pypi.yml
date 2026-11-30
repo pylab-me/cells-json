@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  prepare:
     runs-on: ubuntu-latest
 
     env:
@@ -51,7 +51,31 @@ jobs:
         run: |
           python -m twine check dist/*
 
+      - name: Upload validated distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: pypi-distributions
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download validated distributions
+        uses: actions/download-artifact@v8
+        with:
+          name: pypi-distributions
+          path: dist
+
+      # Keep existing token-based publishing; an empty password selects Trusted Publishing.
+      # Set repository variable PYPI_AUTH_MODE=oidc to select OIDC even if a token is present.
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          password: ${{ vars.PYPI_AUTH_MODE != 'oidc' && secrets.PYPI_API_TOKEN || '' }}
+          packages-dir: dist/
