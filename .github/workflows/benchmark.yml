@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: 'BENCH: independent P0 product experiments'
+    name: 'BENCH: P0 refinement and combined validation'
     runs-on: self-hosted
     env:
       PYTHONUTF8: '1'
@@ -41,16 +41,18 @@ jobs:
           for spec in \
             'historical:7c7bd82016be7c15086e2ce02ea7b2ad14552ceb' \
             'control:f4100902f430d2f3199e2d0140ede6cbbf824783' \
-            'unicode:ba8e0009a5abb0ace8a39247fe0c8c89c6b01466' \
+            'unicode:324b89734d39491b943de27e6ee0deb15c475017' \
             'fast:d0b33b9b407723efce765acb5612ff26987eb68a' \
-            'ablation:95afa801c1b95a385e60ce4c7c0b97221f904ce3'; do
+            'ablation:95afa801c1b95a385e60ce4c7c0b97221f904ce3' \
+            'collision:4105ffdf2e67081cb65f3e93496d2a5cbf518119' \
+            'combined:1e47c12a62ca013508e8d9e06fe51e8947807c36'; do
             label=${spec%%:*}
             ref=${spec#*:}
             source=$(mktemp -d "$RUNNER_TEMP/cells-json-bench-$label.XXXXXX")
             sources+=("$source")
             git worktree add --detach "$source" "$ref"
             printf '\n%s: %s\n' "$label" "$(git -C "$source" rev-parse HEAD)" | tee -a "$report"
-            if [[ "$label" == control || "$label" == unicode || "$label" == fast ]]; then
+            if [[ "$label" == control || "$label" == unicode || "$label" == fast || "$label" == collision || "$label" == combined ]]; then
               (cd "$source" && PYTHONPATH="$source" python -m pytest tests -q) | tee -a "$report"
             fi
             args+=(--checkout "$label" "$source")

@@ -48,13 +48,15 @@ def verify_escaping(control, unicode):
 def collision_probe(modules):
     # Multiple null keys in separate objects are not a collision.
     benign = [{"null": 1}, {None: 2}, {"text": '"null":'}]
-    for name in ("control", "unicode", "fast", "ablation"):
+    for name in ("control", "unicode", "fast", "ablation", "collision", "combined"):
         mod = modules[name]
         assert json.loads(mod.dumps(benign)) == [{"null": 1}, {"null": 2}, {"text": '"null":'}]
         for payload, callback in (
             ({None: 1, "null": 2}, None),
             ({"nested": [{float("nan"): 1, float("inf"): 2}]}, None),
             (object(), lambda _: {None: 1, "null": 2}),
+            ({"null": 1, "nested": [{"null": 2}], None: 3}, None),
+            ({"x\"null": 0, "nested": [{None: 1, "null": 2}]}, None),
         ):
             calls = []
             def wrapped(obj):
@@ -77,8 +79,9 @@ def collision_probe(modules):
 
 def run(checkouts):
     modules = {name: load_checkout(name, path) for name, path in checkouts}
-    assert set(modules) == {"historical", "control", "unicode", "fast", "ablation"}
+    assert set(modules) == {"historical", "control", "unicode", "fast", "ablation", "collision", "combined"}
     verify_escaping(modules["control"], modules["unicode"])
+    verify_escaping(modules["control"], modules["combined"])
     collision_probe(modules)
     print(f"Python {platform.python_version()}; orjson {orjson.__version__}; {platform.platform()}")
     print("Five rotated timing repeats; same process, input and output mode. Peak is Python-traced allocation, not RSS. Native orjson UTF-8 is not ASCII-escaped. Ablation has weaker collision semantics and cannot be promoted.")
@@ -89,6 +92,8 @@ def run(checkouts):
         "null_keys_separate": ([{None: i, "value": i} for i in range(200)], 100),
         "quoted_null_tokens": ({"text": '"null": and \\' * 2000}, 100),
         "numeric_tail": ({"null": 1, "values": list(range(20000))}, 30),
+        "many_null_values": (["null"] * 20000, 30),
+        "null_keys_not_first": ([{"value": i, None: i} for i in range(200)], 100),
     })
     for case, (payload, number) in workloads.items():
         native_kwargs = {"option": OPTION, "default": reference_default}
@@ -107,7 +112,7 @@ def run(checkouts):
             assert isinstance(baseline, bytes if mode.endswith("bytes") else str)
             if mode.startswith("ascii"):
                 assert baseline.isascii()
-            for name in ("unicode", "fast", "ablation"):
+            for name in ("unicode", "fast", "ablation", "collision", "combined"):
                 actual = funcs[name]()
                 assert type(actual) is type(baseline) and actual == baseline, (case, mode, name)
             try:
@@ -133,7 +138,7 @@ def run(checkouts):
         if case in ("small_api", "ascii_records", "unicode_long", "large_numeric"):
             for kind, source in (("str", raw.decode()), ("bytes", raw), ("bytearray", bytearray(raw))):
                 funcs = {name: (lambda mod=mod: mod.loads(source))
-                         for name, mod in modules.items() if name in ("historical", "control", "fast")}
+                         for name, mod in modules.items() if name in ("historical", "control", "fast", "combined")}
                 funcs.update(orjson_native=lambda: orjson.loads(source),
                              stdlib_native=lambda: json.loads(source))
                 for name, fn in funcs.items():
