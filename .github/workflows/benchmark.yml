@@ -41,7 +41,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/pre-fix" 3578509454043c4dafb4e6618298f5b49b073ffc
           python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/pre-fix" --candidate "$GITHUB_WORKSPACE" --report benchmark-pre-fix.md
           cat benchmark-pre-fix.md >> "$GITHUB_STEP_SUMMARY"
-          git worktree add --detach "$RUNNER_TEMP/pre-opt" 0d0adba2ac9cf5b3a98ecea213eea088e0a0bd05
+          git worktree add --detach "$RUNNER_TEMP/pre-opt" 83975378f58a44f5893bab2c7b796a20ec40f15c
           python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/pre-opt" --candidate "$GITHUB_WORKSPACE" --report benchmark-pre-opt.md
           cat benchmark-pre-opt.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
