@@ -1,4 +1,4 @@
-"""JSON adapter with stdlib-shaped APIs and orjson-first behavior."""
+"""JSON adapter with stdlib-shaped APIs and orjson-first behavior. / 保留标准库接口风格、优先使用 orjson 的 JSON 适配器。"""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ _JSON_BASIC_KEY_TYPES = (str, int, float, bool, type(None))
 
 
 def _escape_codepoint_for_json_ascii(character: str) -> str:
+    """Escape a code point, including supplementary Unicode characters. / 转义 Unicode 码点，包含补充平面字符。"""
     codepoint = ord(character)
     if codepoint <= 0xFFFF:
         return f"\\u{codepoint:04x}"
@@ -49,6 +50,7 @@ def _escape_codepoint_for_json_ascii(character: str) -> str:
 
 
 def _ensure_ascii_json_text(json_text: str) -> str:
+    """Escape non-ASCII JSON text without reparsing it. / 不重新解析 JSON，仅转义非 ASCII 字符。"""
     if json_text.isascii():
         return json_text
 
@@ -62,12 +64,14 @@ def _ensure_ascii_json_text(json_text: str) -> str:
 
 
 def _ensure_ascii_json_bytes(json_bytes: bytes) -> bytes:
+    """Apply ASCII compatibility to encoded bytes. / 对编码后的字节应用 ASCII 兼容转换。"""
     if json_bytes.isascii():
         return json_bytes
     return _ensure_ascii_json_text(json_bytes.decode("utf-8")).encode("ascii")
 
 
 def _raise_orjson_parameter_error(function_name: str, parameter_name: str) -> None:
+    """Report unsupported options without changing backends. / 报告不支持的参数，不隐式切换后端。"""
     raise TypeError(
         f"{function_name}() does not support parameter '{parameter_name}' with the active orjson backend. "
         f'Use backend="json" for stdlib-compatible handling.'
@@ -75,10 +79,12 @@ def _raise_orjson_parameter_error(function_name: str, parameter_name: str) -> No
 
 
 def _is_json_basic_key(key: Any) -> bool:
+    """Check the stdlib-compatible dictionary key types. / 判断标准库兼容的字典键类型。"""
     return isinstance(key, _JSON_BASIC_KEY_TYPES)
 
 
 def _filter_unsupported_keys(obj: Any, seen: set[int] | None = None) -> Any:
+    """Remove unsupported keys before traversing retained values. / 先移除不支持的键，再遍历保留的值。"""
     if not isinstance(obj, (dict, list, tuple)):
         return obj
     seen = set() if seen is None else seen
@@ -99,8 +105,10 @@ def _filter_unsupported_keys(obj: Any, seen: set[int] | None = None) -> Any:
 
 
 def _check_null_key_collisions(result: bytes) -> None:
+    """Detect duplicate normalized null keys within each object. / 检测每个对象内部归一化后的 null 键冲突。"""
     # @AI: Keep orjson's native path; only parse if at least two null keys
     # might collide. Ordinary values containing null do not trigger parsing.
+    # 保留 orjson 原生路径，仅在可能存在重复 null 键时重新解析；普通 null 值不触发解析。
     if result.count(b'"null":') < 2:
         return
 
@@ -113,13 +121,14 @@ def _check_null_key_collisions(result: bytes) -> None:
 
 
 def _orjson_error_validator(option: int, skipkeys: bool):
-    """Validate native values without substituting another encoder for orjson."""
+    """Validate native values without substituting another encoder for orjson. / 校验原生值，不以其他编码器替代 orjson。"""
     paths: dict[int, str] = {}
     seen: set[int] = set()
     passthrough = bool(option & orjson.OPT_PASSTHROUGH_SUBCLASS)
     non_str_keys = bool(option & orjson.OPT_NON_STR_KEYS)
 
     def visit(obj: Any, path: str = "$") -> None:
+        # 1. Native scalar handling / 原生标量处理
         kind = type(obj)
         if isinstance(obj, float) and (kind is float or not passthrough):
             if not math.isfinite(obj):
@@ -127,6 +136,8 @@ def _orjson_error_validator(option: int, skipkeys: bool):
             return
         if obj is None or kind in (str, int, bool):
             return
+        # 2. NumPy native path: inspect values without replacing arrays.
+        # NumPy 原生路径：检查数值，不将数组替换为 Python 列表。
         if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY:
             np = _serializer_module.np
             if kind in (np.float16, np.float32, np.float64):
@@ -143,6 +154,7 @@ def _orjson_error_validator(option: int, skipkeys: bool):
                     value_path = path + "".join(f"[{i}]" for i in index)
                     raise _non_finite_error(obj[index], value_path)
                 return
+        # 3. Native enum/container/dataclass dispatch / 原生枚举、容器和数据类分派
         if isinstance(obj, Enum):
             visit(obj.value, path)
             return
@@ -152,9 +164,13 @@ def _orjson_error_validator(option: int, skipkeys: bool):
             is_dataclass(obj) and not isinstance(obj, type)
             and not option & orjson.OPT_PASSTHROUGH_DATACLASS
         )
+        # Record the path for objects deferred to the encoder callback.
+        # 记录交由编码器 default 回调处理的对象路径。
         if not (mapping or sequence or dataclass):
             paths.setdefault(id(obj), path)
             return
+        # 4. Active ancestry: distinguish cycles from shared references.
+        # 当前递归路径：区分循环引用与共享引用。
         identity = id(obj)
         if identity in seen:
             raise CircularReferenceError(obj, path)
@@ -185,10 +201,12 @@ def _orjson_error_validator(option: int, skipkeys: bool):
 
 
 def _is_default_json_encoder(cls: Any) -> bool:
+    """Check whether the standard encoder is requested. / 判断是否使用标准编码器。"""
     return cls is None or cls is json.JSONEncoder
 
 
 def _is_default_json_decoder(cls: Any) -> bool:
+    """Check whether the standard decoder is requested. / 判断是否使用标准解码器。"""
     return cls is None or cls is json.JSONDecoder
 
 
@@ -250,7 +268,7 @@ def _validate_orjson_loads_parameters(
 
 
 class JSONAdapter:
-    """Adapter that preserves stdlib-style APIs and can accelerate with orjson."""
+    """Adapter preserving stdlib-style APIs with optional orjson acceleration. / 保留标准库接口风格，并支持 orjson 加速的适配器。"""
 
     def __init__(
         self,
@@ -258,6 +276,7 @@ class JSONAdapter:
         use_builtin: bool = True,
         **kwargs: Any,
     ) -> None:
+        """Initialize backend and serializer configuration. / 初始化后端及序列化器配置。"""
         if backend is None or backend == "auto":
             self._backend = "auto"
         elif backend == "json":
@@ -300,6 +319,7 @@ class JSONAdapter:
         allow_nan: bool | None = None,
         **kwargs: Any,
     ) -> Union[str, bytes]:
+        """Encode with the selected backend and per-call numeric policy. / 使用所选后端及调用级数值策略编码。"""
         policy = resolve_non_finite(non_finite, allow_nan, self._non_finite)
         ensure_str = self._ensure_str if self._ensure_str is not None else ensure_str
         try:
@@ -356,15 +376,20 @@ class JSONAdapter:
         skipkeys: bool,
         **kwargs: Any,
     ) -> bytes:
+        """Encode using native orjson options and the effective default callback. / 使用 orjson 原生参数及有效 default 回调编码。"""
         effective_option = self._orjson_option if option is None else (option | self._orjson_option)
         effective_default = self._serializer.default if default is None else default
         failure: JSONEncodeError | None = None
+        # Strict checks retain native option dispatch; null/native use orjson directly.
+        # 严格检查保留原生 option 分派；null/native 模式直接使用 orjson。
         if policy == "error":
             visit, paths = _orjson_error_validator(effective_option, skipkeys)
             visit(obj)
 
             def checked_default(value: Any) -> Any:
                 nonlocal failure
+                # Validate the callback result, not a substitute conversion.
+                # 校验用户回调的实际结果，不以其他类型转换替代。
                 converted = effective_default(value)
                 if skipkeys:
                     converted = _filter_unsupported_keys(converted)
@@ -384,6 +409,8 @@ class JSONAdapter:
         try:
             result = orjson.dumps(obj, default=callback, option=effective_option, **kwargs)
         except orjson.JSONEncodeError:
+            # Preserve the original policy error and path across the backend boundary.
+            # 跨后端边界保留原始策略异常及位置路径。
             if failure is not None:
                 raise failure from None
             raise
@@ -409,6 +436,7 @@ class JSONAdapter:
         allow_nan: bool | None = None,
         **kwargs: Any,
     ) -> None:
+        """Write the selected backend output to a text or binary stream. / 将所选后端的输出写入文本或二进制流。"""
         result = self.dumps(
             obj,
             skipkeys=skipkeys,
@@ -445,6 +473,7 @@ class JSONAdapter:
         object_pairs_hook: Any = None,
         **kwargs: Any,
     ) -> Any:
+        """Decode with the selected backend and supported parsing options. / 使用所选后端及受支持的解析参数解码。"""
         try:
             if HAS_ORJSON and self._backend != "json":
                 _validate_orjson_loads_parameters(
@@ -487,6 +516,7 @@ class JSONAdapter:
         object_pairs_hook: Any = None,
         **kwargs: Any,
     ) -> Any:
+        """Read and decode JSON from a stream. / 从流读取并解码 JSON。"""
         return self.loads(
             fp.read(),
             cls=cls,
@@ -510,6 +540,7 @@ _DEFAULT_ADAPTER = JSONAdapter(backend="auto")
 
 
 def _extract_serializer_config(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Separate serializer configuration from encoder options. / 将序列化器配置与编码器参数分离。"""
     config: dict[str, Any] = {}
     for key in _SERIALIZER_CONFIG_KEYS:
         if key in kwargs:
@@ -552,6 +583,7 @@ def dumps(
     allow_nan: bool | None = None,
     **kwargs: Any,
 ) -> str | bytes:
+    """Serialize an object with stdlib-style options. / 使用标准库风格参数序列化对象。"""
     serializer_config = _extract_serializer_config(kwargs)
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin, config=serializer_config)
     return adapter.dumps(
@@ -591,6 +623,7 @@ def dump(
     allow_nan: bool | None = None,
     **kwargs: Any,
 ) -> None:
+    """Serialize an object to a stream. / 将对象序列化至流。"""
     serializer_config = _extract_serializer_config(kwargs)
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin, config=serializer_config)
     adapter.dump(
@@ -624,6 +657,7 @@ def loads(
     use_builtin: bool = True,
     **kwargs: Any,
 ) -> Any:
+    """Deserialize JSON text or bytes. / 反序列化 JSON 文本或字节。"""
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin)
     return adapter.loads(
         s,
@@ -650,6 +684,7 @@ def load(
     use_builtin: bool = True,
     **kwargs: Any,
 ) -> Any:
+    """Deserialize JSON from a stream. / 从流反序列化 JSON。"""
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin)
     return adapter.load(
         fp,

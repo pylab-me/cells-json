@@ -1,4 +1,6 @@
-"""Compare baseline and candidate on the same runner, data and backend dependencies."""
+"""Compare baseline and candidate on the same runner, data and backend dependencies.
+在同一 Runner、数据集与后端依赖下比较基线及候选版本。
+"""
 
 import argparse
 import gc
@@ -15,6 +17,7 @@ from pathlib import Path
 
 
 def worker(candidate):
+    """Measure encoding correctness, throughput and traced memory. / 测量编码正确性、吞吐量及可追踪内存。"""
     from cells import json as cells_json
     import orjson
 
@@ -73,6 +76,7 @@ def worker(candidate):
 
 
 def run(source, candidate):
+    """Run each source tree in its own interpreter process. / 在独立解释器进程中运行每份源码。"""
     env = dict(os.environ, PYTHONPATH=str(source.resolve()))
     output = subprocess.check_output(
         [sys.executable, str(Path(__file__).resolve()), "--worker", "candidate" if candidate else "baseline"],
@@ -82,6 +86,7 @@ def run(source, candidate):
 
 
 def compare(baseline, candidate, report):
+    """Report comparable results only. / 仅报告输出语义可比较的性能结果。"""
     before, after = run(baseline, False), run(candidate, True)
     assert before["orjson"] == after["orjson"]
     previous = {(r["backend"], r["scenario"], r["policy"]): r for r in before["rows"]}

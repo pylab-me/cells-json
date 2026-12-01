@@ -1,9 +1,12 @@
-"""Non-finite float policy: one semantics on both backends.
+"""Non-finite float policy: one semantics on both backends. / 非有限浮点策略：统一两个后端的语义。
 
 Policy "null" (default) encodes inf/nan as null; policy "error" raises
 JSONEncodeError naming the value path. The policy applies to values created
 by type conversion (Decimal, to_dict(), ...) and to float dict keys, not
 just to raw floats in the input tree.
+
+默认 null 策略将非有限值归一化；error 策略报告值路径。测试覆盖原始浮点值、
+类型转换产生的非有限值以及浮点字典键，并验证回调与循环引用等兼容行为。
 """
 
 import io

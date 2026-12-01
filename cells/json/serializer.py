@@ -42,7 +42,7 @@ def resolve_non_finite(
     allow_nan: bool | None = None,
     fallback: NonFinitePolicy = "null",
 ) -> _EncodingPolicy:
-    """Explicit policy wins; otherwise retain the selected backend's legacy behavior."""
+    """Explicit policy wins; otherwise retain the selected backend's legacy behavior. / 显式策略优先，否则沿用所选后端的兼容行为。"""
     if non_finite is not None:
         if non_finite not in ("null", "error"):
             raise ValueError(f"non_finite must be 'null' or 'error', got {non_finite!r}")
@@ -286,12 +286,13 @@ def _policy_path(path: str, key: Any) -> str:
 
 
 def _non_finite_error(obj: Any, path: str, *, key: bool = False) -> JSONEncodeError:
+    """Create a path-aware numeric policy error. / 构造包含位置路径的数值策略异常。"""
     kind = "dict key" if key else "value"
     return JSONEncodeError(obj, f"non-finite float {kind} at {path}: {obj!r}")
 
 
 def _convert_float(value: float, policy: _EncodingPolicy, path: str) -> float | None:
-    """Apply encoding policy to a float value, not to its enclosing object."""
+    """Apply encoding policy to a float value, not its enclosing object. / 仅对浮点值应用编码策略，不改变其所属对象的类型转换规则。"""
     if policy == "native" or math.isfinite(value):
         return value
     if policy == "error":
@@ -320,12 +321,13 @@ def _convert_mapping(
     recursive: bool,
     skipkeys: bool,
 ) -> dict:
-    """Filter keys, resolve key policy, then convert only retained values."""
+    """Filter keys, resolve key policy, then convert retained values. / 先过滤键，再处理键策略，最后转换保留成员的值。"""
     result = {}
     null_key_present = False
     changed = False
     for key, value in obj.items():
-        # @AI: A skipped key must never cause its value to be converted or validated.
+        # @AI: A skipped key must never trigger value conversion or validation.
+        # 被跳过的键不得触发对应值的转换或校验。
         if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
             changed = True
             continue
@@ -334,6 +336,7 @@ def _convert_mapping(
         new_key = _convert_key(key, policy, child_path, recursive)
 
         # JSON keys are strings; None and "null" share the same encoded key.
+        # JSON 对象键为字符串；None 与 "null" 的编码键相同，必须避免冲突。
         is_null_key = new_key is None or isinstance(new_key, str) and new_key == "null"
         if policy == "null" and is_null_key:
             if null_key_present:
@@ -354,7 +357,7 @@ def _convert_sequence(
     *,
     recursive: bool,
 ) -> list | tuple:
-    """Convert sequence items; preserve native tuple/list representation when possible."""
+    """Convert sequence items; preserve native tuple/list representation when possible. / 转换序列成员，尽可能保留原生 tuple/list 表示。"""
     result = [
         convert(item, f"{path}[{index}]" if policy == "error" else path)
         for index, item in enumerate(obj)
@@ -377,7 +380,7 @@ def _convert_tree(
     skipkeys: bool = False,
     fail_on_circular: bool = False,
 ) -> Any:
-    """Walk one tree with call-local cycle state and the effective default callback."""
+    """Walk one tree with call-local cycle state and the effective default callback. / 使用调用级循环状态和有效 default 回调遍历对象树。"""
     seen: set[int] = set()
 
     def visit(value: Any, path: str) -> Any:
@@ -406,7 +409,8 @@ def _convert_tree(
             if isinstance(value, (list, tuple)) or recursive and isinstance(value, set):
                 return _convert_sequence(value, visit, policy, path, recursive=recursive)
 
-            # 4. Unsupported types / 由有效 default 回调负责类型转换
+            # 4. Unsupported types: delegate to the effective default callback.
+            # 不支持的类型交由有效 default 回调转换，并继续检查转换结果。
             return visit(default(value), path)
         finally:
             seen.remove(identity)
@@ -427,7 +431,7 @@ def _prepare_stdlib_encoding(
     default: Any = None,
     **kwargs: Any,
 ) -> tuple[json.JSONEncoder, Any]:
-    """Resolve the actual encoder and prepare its input once for dump/dumps."""
+    """Resolve the encoder and prepare input once for dump/dumps. / 选择实际编码器，为 dump/dumps 共用一次输入转换。"""
     encoder_type = json.JSONEncoder if cls is None else cls
     if default is None and encoder_type is json.JSONEncoder:
         default = fallback
@@ -445,7 +449,7 @@ def _prepare_stdlib_encoding(
 
 
 def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
-    """Encode the prepared object using the selected JSONEncoder."""
+    """Encode the prepared object using the selected JSONEncoder. / 使用所选 JSONEncoder 编码已准备的对象。"""
     try:
         encoder, converted = _prepare_stdlib_encoding(obj, **kwargs)
         return encoder.encode(converted)
@@ -490,6 +494,8 @@ def safe_json_dumps(
         ignore_unknown: Ignore unknown types by serializing them as None. / 忽略未知类型，序列化为 None。
         fail_on_circular: Raise on circular references (return a marker string when False). / 发现循环引用时抛出异常 (False 则返回 marker 字符串)。
         use_dict: Whether to automatically serialize custom objects using __dict__. / 是否自动使用 __dict__ 序列化自定义对象。
+        non_finite: Override the encoding policy. / 覆盖非有限值编码策略。
+        allow_nan: Legacy compatibility; explicit non_finite takes precedence. / 兼容参数，显式 non_finite 优先。
         **kwargs: Arguments passed to json.dumps, such as indent and ensure_ascii. / 传递给 json.dumps 的参数 (如 indent, ensure_ascii 等)。
 
     Returns:
