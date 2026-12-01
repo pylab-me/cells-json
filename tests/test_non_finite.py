@@ -271,3 +271,38 @@ def test_decoder_policy_is_not_changed():
     assert math.isnan(loads("NaN", backend="json"))
     with pytest.raises(JSONDecodeError):
         loads("NaN", backend="orjson")
+
+
+
+def test_encode_is_conversion_not_encoding_policy():
+    serializer = UniversalSerializer(non_finite="error")
+    converted = serializer.encode({"n": NAN, INF: Decimal("1.2")})
+    assert math.isnan(converted["n"])
+    assert converted["inf"] == 1.2
+    with pytest.raises(JSONEncodeError):
+        serializer.dumps({"n": NAN}, recursive=True)
+
+
+def test_serializer_dump_streams_encoder_chunks():
+    class ChunkWriter:
+        def __init__(self):
+            self.chunks = []
+
+        def write(self, chunk):
+            self.chunks.append(chunk)
+
+    writer = ChunkWriter()
+    serializer = UniversalSerializer()
+    payload = {"items": [1, NAN, 3]}
+    serializer.dump(payload, writer)
+    assert len(writer.chunks) > 1
+    assert "".join(writer.chunks) == serializer.dumps(payload)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_float_subclass_non_finite(backend):
+    class Float(float):
+        pass
+
+    with pytest.raises(JSONEncodeError):
+        dumps(Float("nan"), backend=backend, non_finite="error")

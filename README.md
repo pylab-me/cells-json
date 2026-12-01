@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` is a required package dependency. NumPy and pandas support is enabled when those packages are installed separately.
 
-Requires **Python 3.14 or newer**. CI validates the installed wheel on Python 3.14 on Linux and Windows.
+Requires **Python 3.9 or newer**. CI validates the installed wheel on Linux (3.9 and 3.14) and Windows (3.14).
 
 ## Quick start
 
@@ -229,7 +229,7 @@ Unsupported encoding options on the active `orjson` path are reported as `JSONEn
 
 ## Development and performance
 
-From a local checkout, using Python 3.14:
+From a local checkout, using a supported Python version:
 
 ```bash
 python -m pip install -e .

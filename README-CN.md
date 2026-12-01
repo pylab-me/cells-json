@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` 是必需依赖。NumPy 和 pandas 需要单独安装，安装后启用对应的类型支持。
 
-需要 **Python 3.14 或更高版本**。CI 在 Linux 和 Windows 的 Python 3.14 上验证已安装的 Wheel。
+需要 **Python 3.9 或更高版本**。CI 在 Linux（3.9 和 3.14）及 Windows（3.14）上验证已安装的 Wheel。
 
 ## 快速开始
 
@@ -231,7 +231,7 @@ except JSONDecodeError as exc:
 
 ## 开发与性能评估
 
-在本地源码目录中，使用 Python 3.14：
+在本地源码目录中，使用受支持的 Python 版本：
 
 ```bash
 python -m pip install -e .

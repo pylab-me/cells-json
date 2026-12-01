@@ -3,6 +3,8 @@
 Provide convenience decorators and helper functions. / 提供便捷的装饰器和辅助函数。
 """
 
+from __future__ import annotations
+
 from functools import wraps
 from pathlib import Path
 from typing import Any, TypeVar
@@ -57,7 +59,7 @@ class JsonSerializable:
         return cls(**data)
 
 
-def json_serializable[T](cls: type[T]) -> type[T]:
+def json_serializable(cls: type[T]) -> type[T]:
     """Class decorator that adds JSON serialization support / 类装饰器，使类具有 JSON 序列化能力
 
     Example:

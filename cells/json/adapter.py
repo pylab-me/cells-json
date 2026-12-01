@@ -121,7 +121,7 @@ def _orjson_error_validator(option: int, skipkeys: bool):
 
     def visit(obj: Any, path: str = "$") -> None:
         kind = type(obj)
-        if kind is float:
+        if isinstance(obj, float) and (kind is float or not passthrough):
             if not math.isfinite(obj):
                 raise _non_finite_error(obj, path)
             return
