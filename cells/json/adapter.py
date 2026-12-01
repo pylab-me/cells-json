@@ -366,7 +366,10 @@ class JSONAdapter:
         **kwargs: Any,
     ) -> Union[str, bytes]:
         """Encode with the selected backend and per-call numeric policy. / 使用所选后端及调用级数值策略编码。"""
-        policy = resolve_non_finite(non_finite, allow_nan, self._non_finite)
+        policy = (
+            self._non_finite if non_finite is None and allow_nan is None
+            else resolve_non_finite(non_finite, allow_nan, self._non_finite)
+        )
         ensure_str = self._ensure_str if self._ensure_str is not None else ensure_str
         try:
             use_orjson = HAS_ORJSON and self._backend != "json"
@@ -544,15 +547,20 @@ class JSONAdapter:
         """Decode with the selected backend and supported parsing options. / 使用所选后端及受支持的解析参数解码。"""
         try:
             if HAS_ORJSON and self._backend != "json":
-                _validate_orjson_loads_parameters(
-                    cls=cls,
-                    object_hook=object_hook,
-                    parse_float=parse_float,
-                    parse_int=parse_int,
-                    parse_constant=parse_constant,
-                    object_pairs_hook=object_pairs_hook,
-                    extra_kwargs=kwargs,
-                )
+                if (
+                    cls is not None or object_hook is not None or parse_float is not None
+                    or parse_int is not None or parse_constant is not None
+                    or object_pairs_hook is not None or kwargs
+                ):
+                    _validate_orjson_loads_parameters(
+                        cls=cls,
+                        object_hook=object_hook,
+                        parse_float=parse_float,
+                        parse_int=parse_int,
+                        parse_constant=parse_constant,
+                        object_pairs_hook=object_pairs_hook,
+                        extra_kwargs=kwargs,
+                    )
                 return orjson.loads(s)
             return json.loads(
                 s,
@@ -651,6 +659,14 @@ def dumps(
     **kwargs: Any,
 ) -> str | bytes:
     """Serialize an object with stdlib-style options. / 使用标准库风格参数序列化对象。"""
+    if (
+        backend == "auto" and use_builtin and not kwargs
+        and skipkeys is False and check_circular is True and cls is None
+        and indent is None and separators is None and default is None
+        and sort_keys is False and option is None
+        and non_finite is None and allow_nan is None
+    ):
+        return _DEFAULT_ADAPTER.dumps(obj, ensure_ascii=ensure_ascii, ensure_str=ensure_str)
     serializer_config = _extract_serializer_config(kwargs) if kwargs else None
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin, config=serializer_config)
     return adapter.dumps(
@@ -725,6 +741,12 @@ def loads(
     **kwargs: Any,
 ) -> Any:
     """Deserialize JSON text or bytes. / 反序列化 JSON 文本或字节。"""
+    if (
+        backend == "auto" and use_builtin and not kwargs and cls is None
+        and object_hook is None and parse_float is None and parse_int is None
+        and parse_constant is None and object_pairs_hook is None
+    ):
+        return _DEFAULT_ADAPTER.loads(s)
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin)
     return adapter.loads(
         s,
