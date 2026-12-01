@@ -10,11 +10,16 @@ from enum import Enum
 from functools import lru_cache
 from typing import Any, Union
 
-from .exceptions import CircularReferenceError, JSONDecodeError, JSONEncodeError
 from . import serializer as _serializer_module
+from .exceptions import CircularReferenceError, JSONDecodeError, JSONEncodeError
 from .serializer import (
-    NonFinitePolicy, UniversalSerializer, _EncodingPolicy, _non_finite_error,
-    _policy_path, _stdlib_dumps, resolve_non_finite,
+    NonFinitePolicy,
+    UniversalSerializer,
+    _EncodingPolicy,
+    _non_finite_error,
+    _policy_path,
+    _stdlib_dumps,
+    resolve_non_finite,
 )
 
 
@@ -26,7 +31,6 @@ except ImportError:
     HAS_ORJSON = False
     orjson = None
 
-
 _SERIALIZER_CONFIG_KEYS = {
     "strict",
     "ignore_unknown",
@@ -36,7 +40,6 @@ _SERIALIZER_CONFIG_KEYS = {
 _ORJSON_SAFE_DUMPS_KWARGS = {"default"}
 _ORJSON_SAFE_LOADS_KWARGS = set()
 _JSON_BASIC_KEY_TYPES = (str, int, float, bool, type(None))
-
 
 # @AI: Start at a non-ASCII code point and batch following ASCII characters
 # only while the native encoder would leave them unchanged.
@@ -88,7 +91,8 @@ def _filter_unsupported_keys(obj: Any, seen: set[int] | None = None) -> Any:
         if isinstance(obj, dict):
             return {
                 key: _filter_unsupported_keys(value, seen)
-                for key, value in obj.items() if _is_json_basic_key(key)
+                for key, value in obj.items()
+                if _is_json_basic_key(key)
             }
         values = [_filter_unsupported_keys(value, seen) for value in obj]
         return tuple(values) if isinstance(obj, tuple) else values
@@ -134,6 +138,7 @@ def _check_null_key_collisions(result: bytes) -> None:
 
 # Strict validation / 严格数值校验
 
+
 def _format_validation_path(path: tuple) -> str:
     """Render a linked path only on failure. / 仅在发生异常时构造路径字符串。"""
     segments = []
@@ -153,7 +158,11 @@ def _orjson_error_validator(option: int, skipkeys: bool):
     seen: set[int] = set()
     passthrough = bool(option & orjson.OPT_PASSTHROUGH_SUBCLASS)
     non_str_keys = bool(option & orjson.OPT_NON_STR_KEYS)
-    np = _serializer_module.np if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY else None
+    np = (
+        _serializer_module.np
+        if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY
+        else None
+    )
 
     def visit_sequence(obj: Any, path: tuple) -> None:
         """Avoid recursive calls and path allocation for finite primitives. / 有限原生标量无需递归调用及路径分配。"""
@@ -172,8 +181,10 @@ def _orjson_error_validator(option: int, skipkeys: bool):
                 if skipkeys and not _is_json_basic_key(key):
                     continue
                 if non_str_keys and (
-                    isinstance(key, float) and not math.isfinite(key)
-                    or isinstance(key, Enum) and type(key.value) is float
+                    isinstance(key, float)
+                    and not math.isfinite(key)
+                    or isinstance(key, Enum)
+                    and type(key.value) is float
                     and not math.isfinite(key.value)
                 ):
                     raise _non_finite_error(
@@ -209,13 +220,19 @@ def _orjson_error_validator(option: int, skipkeys: bool):
                         raise _non_finite_error(obj, _format_validation_path(path))
                     return
                 if (
-                    kind is np.ndarray and obj.flags.c_contiguous and obj.dtype.isnative
-                    and obj.ndim > 0 and obj.dtype.kind == "f" and obj.dtype.itemsize in (2, 4, 8)
+                    kind is np.ndarray
+                    and obj.flags.c_contiguous
+                    and obj.dtype.isnative
+                    and obj.ndim > 0
+                    and obj.dtype.kind == "f"
+                    and obj.dtype.itemsize in (2, 4, 8)
                 ):
                     bad = ~np.isfinite(obj)
                     if bad.any():
                         index = np.unravel_index(int(bad.argmax()), obj.shape)
-                        value_path = _format_validation_path(path) + "".join(f"[{i}]" for i in index)
+                        value_path = _format_validation_path(path) + "".join(
+                            f"[{i}]" for i in index
+                        )
                         raise _non_finite_error(obj[index], value_path)
                     return
             if isinstance(obj, Enum):
@@ -224,7 +241,8 @@ def _orjson_error_validator(option: int, skipkeys: bool):
             mapping = isinstance(obj, dict) and not passthrough
             sequence = isinstance(obj, list) and not passthrough
             dataclass = (
-                is_dataclass(obj) and not isinstance(obj, type)
+                is_dataclass(obj)
+                and not isinstance(obj, type)
                 and not option & orjson.OPT_PASSTHROUGH_DATACLASS
             )
 
@@ -374,7 +392,8 @@ class JSONAdapter:
     ) -> Union[str, bytes]:
         """Encode with the selected backend and per-call numeric policy. / 使用所选后端及调用级数值策略编码。"""
         policy = (
-            self._non_finite if non_finite is None and allow_nan is None
+            self._non_finite
+            if non_finite is None and allow_nan is None
             else resolve_non_finite(non_finite, allow_nan, self._non_finite)
         )
         ensure_str = self._ensure_str if self._ensure_str is not None else ensure_str
@@ -384,16 +403,25 @@ class JSONAdapter:
             # 编码前一次性选择兼容后端；不遍历对象，也不重试回调。
             stdlib_fallback = use_orjson and policy == "native"
             if stdlib_fallback and option:
-                raise JSONEncodeError(message='allow_nan=True uses stdlib and cannot preserve orjson option flags')
+                raise JSONEncodeError(
+                    message="allow_nan=True uses stdlib and cannot preserve orjson option flags"
+                )
             if use_orjson and not stdlib_fallback:
                 if (
-                    policy == "null" and not skipkeys and cls in (None, json.JSONEncoder)
-                    and indent is None and not sort_keys and not kwargs
+                    policy == "null"
+                    and not skipkeys
+                    and cls in (None, json.JSONEncoder)
+                    and indent is None
+                    and not sort_keys
+                    and not kwargs
                     and (separators is None or separators == (",", ":"))
                 ):
-                    effective_option = self._orjson_option if option is None else option | self._orjson_option
+                    effective_option = (
+                        self._orjson_option if option is None else option | self._orjson_option
+                    )
                     result = orjson.dumps(
-                        obj, default=self._serializer.default if default is None else default,
+                        obj,
+                        default=self._serializer.default if default is None else default,
                         option=effective_option,
                     )
                     if effective_option & orjson.OPT_NON_STR_KEYS:
@@ -416,7 +444,8 @@ class JSONAdapter:
                     serialized_obj,
                     default=default,
                     option=validated_option if option is None else (option | validated_option),
-                    policy=policy, skipkeys=skipkeys,
+                    policy=policy,
+                    skipkeys=skipkeys,
                     **kwargs,
                 )
                 if ensure_ascii and not result.isascii():
@@ -424,7 +453,9 @@ class JSONAdapter:
                     return text if ensure_str else text.encode("ascii")
             else:
                 result = _stdlib_dumps(
-                    obj, policy=policy, fallback=self._serializer.default,
+                    obj,
+                    policy=policy,
+                    fallback=self._serializer.default,
                     skipkeys=skipkeys,
                     ensure_ascii=ensure_ascii,
                     check_circular=check_circular,
@@ -482,6 +513,7 @@ class JSONAdapter:
 
             callback = checked_default
         elif skipkeys:
+
             def callback(value: Any) -> Any:
                 return _filter_unsupported_keys(effective_default(value))
         else:
@@ -557,9 +589,13 @@ class JSONAdapter:
         try:
             if HAS_ORJSON and self._backend != "json":
                 if (
-                    cls is not None or object_hook is not None or parse_float is not None
-                    or parse_int is not None or parse_constant is not None
-                    or object_pairs_hook is not None or kwargs
+                    cls is not None
+                    or object_hook is not None
+                    or parse_float is not None
+                    or parse_int is not None
+                    or parse_constant is not None
+                    or object_pairs_hook is not None
+                    or kwargs
                 ):
                     _validate_orjson_loads_parameters(
                         cls=cls,
@@ -616,7 +652,9 @@ class JSONAdapter:
 
 @lru_cache(maxsize=32)
 def _create_adapter(
-    backend: str, use_builtin: bool, config_items: tuple[tuple[str, Any], ...]
+    backend: str,
+    use_builtin: bool,
+    config_items: tuple[tuple[str, Any], ...],
 ) -> JSONAdapter:
     return JSONAdapter(backend=backend, use_builtin=use_builtin, **dict(config_items))
 
@@ -669,11 +707,19 @@ def dumps(
 ) -> str | bytes:
     """Serialize an object with stdlib-style options. / 使用标准库风格参数序列化对象。"""
     if (
-        backend == "auto" and use_builtin and not kwargs
-        and skipkeys is False and check_circular is True and cls is None
-        and indent is None and separators is None and default is None
-        and sort_keys is False and option is None
-        and non_finite is None and allow_nan is None
+        backend == "auto"
+        and use_builtin
+        and not kwargs
+        and skipkeys is False
+        and check_circular is True
+        and cls is None
+        and indent is None
+        and separators is None
+        and default is None
+        and sort_keys is False
+        and option is None
+        and non_finite is None
+        and allow_nan is None
     ):
         return _DEFAULT_ADAPTER.dumps(obj, ensure_ascii=ensure_ascii, ensure_str=ensure_str)
     serializer_config = _extract_serializer_config(kwargs) if kwargs else None
@@ -751,9 +797,15 @@ def loads(
 ) -> Any:
     """Deserialize JSON text or bytes. / 反序列化 JSON 文本或字节。"""
     if (
-        backend == "auto" and use_builtin and not kwargs and cls is None
-        and object_hook is None and parse_float is None and parse_int is None
-        and parse_constant is None and object_pairs_hook is None
+        backend == "auto"
+        and use_builtin
+        and not kwargs
+        and cls is None
+        and object_hook is None
+        and parse_float is None
+        and parse_int is None
+        and parse_constant is None
+        and object_pairs_hook is None
     ):
         return _DEFAULT_ADAPTER.loads(s)
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin)

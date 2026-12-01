@@ -59,7 +59,7 @@ class JsonSerializable:
         return cls(**data)
 
 
-def json_serializable(cls: type[T]) -> type[T]:
+def json_serializable[T](cls: type[T]) -> type[T]:
     """Class decorator that adds JSON serialization support / 类装饰器，使类具有 JSON 序列化能力
 
     Example:

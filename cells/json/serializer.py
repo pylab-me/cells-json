@@ -33,7 +33,6 @@ try:
 except ImportError:
     HAS_PANDAS = False
 
-
 NonFinitePolicy = Literal["null", "error"]
 _EncodingPolicy = Literal["null", "error", "native"]
 
@@ -273,6 +272,7 @@ class UniversalSerializer:
 
 # Numeric and key policy / 数值与键策略
 
+
 def _policy_path(path: str, key: Any) -> str:
     """Append a mapping key to an error path. / 构造字典键错误路径。"""
     if isinstance(key, str) and key.isidentifier():
@@ -288,7 +288,13 @@ def _non_finite_error(obj: Any, path: str, *, key: bool = False) -> JSONEncodeEr
 
 # Independent normalization path / 独立 null 归一化路径
 
-def _normalize_null(obj: Any, default: Callable[[Any], Any] | None, seen: set[int], skipkeys: bool) -> Any:
+
+def _normalize_null(
+    obj: Any,
+    default: Callable[[Any], Any] | None,
+    seen: set[int],
+    skipkeys: bool,
+) -> Any:
     """Normalize values and numeric keys without strict-mode or recursive-mode branches.
     归一化数值及数值键，不执行严格模式或显式递归模式的分支。
     """
@@ -367,8 +373,13 @@ def _normalize_null(obj: Any, default: Callable[[Any], Any] | None, seen: set[in
 
 # Independent strict path / 独立 error 校验路径
 
+
 def _convert_strict(
-    obj: Any, default: Callable[[Any], Any], seen: set[int], skipkeys: bool, path: str = "$",
+    obj: Any,
+    default: Callable[[Any], Any],
+    seen: set[int],
+    skipkeys: bool,
+    path: str = "$",
 ) -> Any:
     """Reject non-finite values and keys with their paths. / 拒绝非有限值及键，并报告路径。"""
     kind = type(obj)
@@ -450,7 +461,10 @@ def _convert_strict(
 
 # Pure object conversion / 纯对象转换
 def _serialize_recursive(
-    obj: Any, default: Callable[[Any], Any], seen: set[int], fail_on_circular: bool,
+    obj: Any,
+    default: Callable[[Any], Any],
+    seen: set[int],
+    fail_on_circular: bool,
 ) -> Any:
     """Explicit conversion without encoding policy. / 不带编码策略的显式对象转换。"""
     if obj is None or isinstance(obj, (str, int, float, bool)):
@@ -463,8 +477,10 @@ def _serialize_recursive(
     seen.add(identity)
     try:
         if isinstance(obj, dict):
-            return {str(key): _serialize_recursive(value, default, seen, fail_on_circular)
-                    for key, value in obj.items()}
+            return {
+                str(key): _serialize_recursive(value, default, seen, fail_on_circular)
+                for key, value in obj.items()
+            }
         if isinstance(obj, (list, tuple, set)):
             return [_serialize_recursive(value, default, seen, fail_on_circular) for value in obj]
         return _serialize_recursive(default(obj), default, seen, fail_on_circular)
@@ -474,9 +490,15 @@ def _serialize_recursive(
 
 # Explicit recursive conversion / 显式递归转换
 
+
 def _convert_recursive(
-    obj: Any, default: Callable[[Any], Any], policy: _EncodingPolicy,
-    seen: set[int], skipkeys: bool, fail_on_circular: bool, path: str = "$",
+    obj: Any,
+    default: Callable[[Any], Any],
+    policy: _EncodingPolicy,
+    seen: set[int],
+    skipkeys: bool,
+    fail_on_circular: bool,
+    path: str = "$",
 ) -> Any:
     """Convert keys and containers for the safe API; retain its cycle semantics.
     为安全接口转换键及容器，保留循环引用语义。
@@ -523,7 +545,12 @@ def _convert_recursive(
         if isinstance(obj, (list, tuple, set)):
             return [
                 _convert_recursive(
-                    item, default, policy, seen, skipkeys, fail_on_circular,
+                    item,
+                    default,
+                    policy,
+                    seen,
+                    skipkeys,
+                    fail_on_circular,
                     f"{path}[{index}]" if policy == "error" else path,
                 )
                 for index, item in enumerate(obj)
@@ -570,12 +597,17 @@ def _special_key_origins(source: Any, output: Any, skipkeys: bool, flags: list[b
     if isinstance(output, _ObjectPairs):
         if isinstance(source, dict):
             items = (
-                [(k, v) for k, v in source.items() if isinstance(k, (str, int, float, bool, type(None)))]
-                if skipkeys else list(source.items())
+                [
+                    (k, v)
+                    for k, v in source.items()
+                    if isinstance(k, (str, int, float, bool, type(None)))
+                ]
+                if skipkeys
+                else list(source.items())
             )
             if len(items) != len(output):
                 raise JSONEncodeError(message="input mapping changed during JSON encoding")
-            for (raw_key, raw_value), (encoded_key, child) in zip(items, output):
+            for (raw_key, raw_value), (encoded_key, child) in zip(items, output, strict=False):
                 if isinstance(raw_key, str):
                     expected = raw_key
                 elif raw_key is None:
@@ -602,7 +634,7 @@ def _special_key_origins(source: Any, output: Any, skipkeys: bool, flags: list[b
         if isinstance(source, (list, tuple)):
             if len(source) != len(output):
                 raise JSONEncodeError(message="input sequence changed during JSON encoding")
-            for raw_value, child in zip(source, output):
+            for raw_value, child in zip(source, output, strict=False):
                 _special_key_origins(raw_value, child, skipkeys, flags)
         else:
             for child in output:
@@ -619,7 +651,9 @@ def _normalize_encoded_null(text: str, source: Any, skipkeys: bool) -> str:
 
     flags = []
     if _SPECIAL_KEY.search(text):
-        _special_key_origins(source, json.loads(text, object_pairs_hook=_ObjectPairs), skipkeys, flags)
+        _special_key_origins(
+            source, json.loads(text, object_pairs_hook=_ObjectPairs), skipkeys, flags
+        )
     origins = iter(flags)
 
     def replace(match):
@@ -704,6 +738,7 @@ def _native_strict_dumps(obj: Any, encoder: json.JSONEncoder) -> str:
 
 # Standard-library encoding boundary / 标准库编码边界
 
+
 def _prepare_stdlib_encoding(
     obj: Any,
     *,
@@ -757,9 +792,8 @@ def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
             return result
         encoder, converted = _prepare_stdlib_encoding(obj, **kwargs)
         result = encoder.encode(converted)
-        if (
-            (separators is None or separators in ((",", ":"), (", ", ": "), (",", ": ")))
-            and (not isinstance(indent, str) or not indent.strip())
+        if (separators is None or separators in ((",", ":"), (", ", ": "), (",", ": "))) and (
+            not isinstance(indent, str) or not indent.strip()
         ):
             _check_text_null_keys(result)
         return result

@@ -20,8 +20,9 @@ from pathlib import Path
 
 def worker(candidate):
     """Measure encoding correctness, throughput and traced memory. / 测量编码正确性、吞吐量及可追踪内存。"""
-    from cells import json as cells_json
     import orjson
+
+    from cells import json as cells_json
     from cells.json import adapter
 
     supports_policy = "non_finite" in inspect.signature(cells_json.UniversalSerializer).parameters
@@ -42,6 +43,7 @@ def worker(candidate):
                 options = {"backend": backend, "ensure_ascii": False, "separators": (",", ":")}
                 if supports_policy:
                     options["non_finite"] = policy
+
                 def encode():
                     return cells_json.dumps(payload, **options)
 
@@ -53,7 +55,8 @@ def worker(candidate):
                         assert equivalent
                 else:
                     expected = (
-                        payload if name in ("finite", "large")
+                        payload
+                        if name in ("finite", "large")
                         else [{"id": i, "amount": 12.3, "label": "中文"} for i in range(500)]
                     )
                     equivalent = json.loads(output) == expected
@@ -66,10 +69,17 @@ def worker(candidate):
                 encode()
                 _, peak = tracemalloc.get_traced_memory()
                 tracemalloc.stop()
-                rows.append({
-                    "backend": backend, "scenario": name, "policy": policy,
-                    "equivalent": equivalent, "ops": number / median, "peak": peak,
-                })
+                rows.append(
+                    {
+                        "backend": backend,
+                        "scenario": name,
+                        "policy": policy,
+                        "equivalent": equivalent,
+                        "ops": number / median,
+                        "peak": peak,
+                    }
+                )
+
     # Measure the public streaming helper with a sink, not StringIO accumulation.
     # 使用丢弃输出的流测量流式写入，避免 StringIO 累积造成的内存干扰。
     class Sink:
@@ -95,10 +105,16 @@ def worker(candidate):
         stream()
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
-        rows.append({
-            "backend": "json", "scenario": "stream_large", "policy": policy,
-            "equivalent": True, "ops": 10 / median, "peak": peak,
-        })
+        rows.append(
+            {
+                "backend": "json",
+                "scenario": "stream_large",
+                "policy": policy,
+                "equivalent": True,
+                "ops": 10 / median,
+                "peak": peak,
+            }
+        )
 
     # Diagnostic-only ablation. Never change the production correctness contract.
     # 仅用于消融实验，生产代码的正确性约束保持不变。
@@ -116,18 +132,24 @@ def worker(candidate):
             for index in range(7):
                 # Alternate order to reduce thermal/scheduling drift. / 交替测试顺序以降低环境漂移。
                 try:
-                    for active in ((True, False) if index % 2 == 0 else (False, True)):
+                    for active in (True, False) if index % 2 == 0 else (False, True):
                         adapter._check_null_key_collisions = guard if active else lambda _: None
                         assert encode_default() == expected
                         elapsed = timeit.timeit(encode_default, number=number)
                         (enabled if active else disabled).append(number / elapsed)
                 finally:
                     adapter._check_null_key_collisions = guard
-            rows.append({
-                "backend": "orjson", "scenario": name, "policy": "guard_ablation",
-                "equivalent": True, "ops": statistics.median(enabled),
-                "without_guard": statistics.median(disabled), "peak": 0,
-            })
+            rows.append(
+                {
+                    "backend": "orjson",
+                    "scenario": name,
+                    "policy": "guard_ablation",
+                    "equivalent": True,
+                    "ops": statistics.median(enabled),
+                    "without_guard": statistics.median(disabled),
+                    "peak": 0,
+                }
+            )
 
     if supports_policy:
         for backend in ("json", "orjson"):
@@ -137,15 +159,28 @@ def worker(candidate):
                 pass
             else:
                 raise AssertionError(f"{backend} did not reject non-finite values")
-    return {"version": cells_json.__VERSION__, "orjson": orjson.__version__, "supports_policy": supports_policy, "rows": rows}
+    return {
+        "version": cells_json.__VERSION__,
+        "orjson": orjson.__version__,
+        "supports_policy": supports_policy,
+        "rows": rows,
+    }
 
 
 def run(source, candidate):
     """Run each source tree in its own interpreter process. / 在独立解释器进程中运行每份源码。"""
     env = dict(os.environ, PYTHONPATH=str(source.resolve()))
     output = subprocess.check_output(
-        [sys.executable, str(Path(__file__).resolve()), "--worker", "candidate" if candidate else "baseline"],
-        cwd=source, env=env, text=True, encoding="utf-8",
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--worker",
+            "candidate" if candidate else "baseline",
+        ],
+        cwd=source,
+        env=env,
+        text=True,
+        encoding="utf-8",
     )
     return json.loads(output)
 
@@ -154,9 +189,14 @@ def compare(baseline, candidate, report):
     """Report comparable results only. / 仅报告输出语义可比较的性能结果。"""
     before, after = run(baseline, False), run(candidate, True)
     assert before["orjson"] == after["orjson"]
-    previous = {(r["backend"], r["scenario"], r["policy"]): r for r in before["rows"] if r["policy"] != "guard_ablation"}
+    previous = {
+        (r["backend"], r["scenario"], r["policy"]): r
+        for r in before["rows"]
+        if r["policy"] != "guard_ablation"
+    }
     lines = [
-        "# Non-finite policy regression benchmark", "",
+        "# Non-finite policy regression benchmark",
+        "",
         f"- Baseline: {before['version']} ({baseline})",
         f"- Candidate: {after['version']} ({candidate})",
         f"- Python: {platform.python_version()}; orjson: {after['orjson']}",
@@ -164,7 +204,8 @@ def compare(baseline, candidate, report):
         "- Median of five repeats (100 serializations, 10 for large workloads). Equal decoded outputs required for a ratio.",
         "- Peak memory: Python allocations traced for one call; excludes untracked native allocations.",
         "- Strict mode compares the same policy across versions; unsupported baseline policies are n/a.",
-        "", "| Backend | Scenario | Policy | Baseline ops/s | Candidate ops/s | Ratio | Baseline peak KiB | Candidate peak KiB |",
+        "",
+        "| Backend | Scenario | Policy | Baseline ops/s | Candidate ops/s | Ratio | Baseline peak KiB | Candidate peak KiB |",
         "|---|---|---|---:|---:|---:|---:|---:|",
     ]
     for row in after["rows"]:
@@ -180,9 +221,13 @@ def compare(baseline, candidate, report):
             f"| {row['backend']} | {row['scenario']} | {row['policy']} | {old_ops} | "
             f"{row['ops']:.1f} | {ratio} | {old_peak} | {row['peak'] / 1024:.1f} |"
         )
-    lines += ["", "## Collision-guard ablation (diagnostic only)", "",
-              "| Version | Scenario | Guard enabled ops/s | Guard disabled ops/s | Enabled / disabled |",
-              "|---|---|---:|---:|---:|"]
+    lines += [
+        "",
+        "## Collision-guard ablation (diagnostic only)",
+        "",
+        "| Version | Scenario | Guard enabled ops/s | Guard disabled ops/s | Enabled / disabled |",
+        "|---|---|---:|---:|---:|",
+    ]
     for label, measurement in (("baseline", before), ("candidate", after)):
         for row in measurement["rows"]:
             if row["policy"] == "guard_ablation":
@@ -190,8 +235,12 @@ def compare(baseline, candidate, report):
                     f"| {label} | {row['scenario']} | {row['ops']:.1f} | "
                     f"{row['without_guard']:.1f} | {row['ops'] / row['without_guard']:.3f}x |"
                 )
-    lines += ["", "Strict rejection of non-finite values: verified on both candidate backends.",
-              "No hard throughput threshold: runner variance must be considered when reviewing results.", ""]
+    lines += [
+        "",
+        "Strict rejection of non-finite values: verified on both candidate backends.",
+        "No hard throughput threshold: runner variance must be considered when reviewing results.",
+        "",
+    ]
     report.write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
 

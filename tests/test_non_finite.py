@@ -100,10 +100,7 @@ def test_allow_nan_compatibility(backend):
     assert dumps(NAN, backend=backend, allow_nan=True, non_finite="null") == "null"
     with pytest.raises(JSONEncodeError):
         JSONAdapter(backend=backend).dumps(NAN, allow_nan=False)
-    assert JSONAdapter(backend=backend, non_finite="error").dumps(
-        NAN, non_finite="null"
-    ) == "null"
-
+    assert JSONAdapter(backend=backend, non_finite="error").dumps(NAN, non_finite="null") == "null"
 
 
 def test_adapter_and_serializer_entry_points():
@@ -150,19 +147,21 @@ def test_mixed_types_still_convert():
 def test_default_takes_precedence(backend, policy):
     assert dumps(Decimal("1.20"), default=str, backend=backend, non_finite=policy) == '"1.20"'
     assert dumps({1, 2}, default=lambda _: "set", backend=backend, non_finite=policy) == '"set"'
-    assert stdlib_json.loads(dumps(
-        object(), default=lambda _: {"nested": 2}, backend=backend, non_finite=policy
-    )) == {"nested": 2}
+    assert stdlib_json.loads(
+        dumps(object(), default=lambda _: {"nested": 2}, backend=backend, non_finite=policy)
+    ) == {"nested": 2}
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_default_produced_non_finite_path(backend):
-    callback = lambda _: {"value": NAN}
+    def callback(_):
+        return {"value": NAN}
+
     with pytest.raises(JSONEncodeError, match=r"\$\.obj\.value"):
         dumps({"obj": object()}, default=callback, backend=backend, non_finite="error")
-    assert stdlib_json.loads(dumps(
-        {"obj": object()}, default=callback, backend=backend
-    )) == {"obj": {"value": None}}
+    assert stdlib_json.loads(dumps({"obj": object()}, default=callback, backend=backend)) == {
+        "obj": {"value": None}
+    }
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -171,9 +170,10 @@ def test_null_key_collision_is_not_silent(backend):
         with pytest.raises(JSONEncodeError, match="collision"):
             dumps(data, backend=backend)
     assert stdlib_json.loads(dumps({NAN: "a"}, backend=backend)) == {"null": "a"}
-    assert stdlib_json.loads(dumps(
-        [{"null": 1}, {"null": 2}], backend=backend
-    )) == [{"null": 1}, {"null": 2}]
+    assert stdlib_json.loads(dumps([{"null": 1}, {"null": 2}], backend=backend)) == [
+        {"null": 1},
+        {"null": 2},
+    ]
 
 
 def test_recursive_non_finite_key_policy():
@@ -186,9 +186,9 @@ def test_recursive_non_finite_key_policy():
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_skipkeys_before_value_policy(backend):
-    assert stdlib_json.loads(dumps(
-        {(1, 2): NAN, "ok": 1}, backend=backend, skipkeys=True, non_finite="error"
-    )) == {"ok": 1}
+    assert stdlib_json.loads(
+        dumps({(1, 2): NAN, "ok": 1}, backend=backend, skipkeys=True, non_finite="error")
+    ) == {"ok": 1}
 
 
 def test_custom_encoder_preserves_default_dispatch():
@@ -199,9 +199,10 @@ def test_custom_encoder_preserves_default_dispatch():
             return super().default(obj)
 
     assert stdlib_json.loads(dumps(1 + 2j, backend="json", cls=ComplexEncoder)) == [1, 2]
-    assert stdlib_json.loads(dumps(
-        complex(1, NAN), backend="json", cls=ComplexEncoder
-    )) == [1, None]
+    assert stdlib_json.loads(dumps(complex(1, NAN), backend="json", cls=ComplexEncoder)) == [
+        1,
+        None,
+    ]
     with pytest.raises(JSONEncodeError, match=r"\$\[1\]"):
         dumps(complex(1, NAN), backend="json", cls=ComplexEncoder, non_finite="error")
     assert dumps(1 + 2j, backend="json", cls=ComplexEncoder, default=str) == '"(1+2j)"'
@@ -225,19 +226,28 @@ def test_native_orjson_options_and_types_preserved():
     class Payload:
         value: float
 
-    assert dumps(
-        Payload(1.5), backend="orjson", non_finite="error"
-    ) == '{"value":1.5}'
+    assert dumps(Payload(1.5), backend="orjson", non_finite="error") == '{"value":1.5}'
     with pytest.raises(JSONEncodeError, match=r"\$\.value"):
         dumps(Payload(NAN), backend="orjson", non_finite="error")
-    assert dumps(
-        Payload(NAN), backend="orjson", non_finite="error",
-        option=orjson.OPT_PASSTHROUGH_DATACLASS, default=lambda _: "custom",
-    ) == '"custom"'
-    assert dumps(
-        {"when": datetime(2026, 1, 1)}, backend="orjson",
-        option=orjson.OPT_NAIVE_UTC, non_finite="error",
-    ) == '{"when":"2026-01-01T00:00:00+00:00"}'
+    assert (
+        dumps(
+            Payload(NAN),
+            backend="orjson",
+            non_finite="error",
+            option=orjson.OPT_PASSTHROUGH_DATACLASS,
+            default=lambda _: "custom",
+        )
+        == '"custom"'
+    )
+    assert (
+        dumps(
+            {"when": datetime(2026, 1, 1)},
+            backend="orjson",
+            option=orjson.OPT_NAIVE_UTC,
+            non_finite="error",
+        )
+        == '{"when":"2026-01-01T00:00:00+00:00"}'
+    )
 
 
 def test_native_numpy_policy():
@@ -253,7 +263,10 @@ def test_native_numpy_policy():
 
 def test_serializer_compatibility_and_reentrant_default():
     serializer = UniversalSerializer(default=lambda _: "constructor")
-    assert serializer.dumps(object(), default=lambda _: serializer.dumps(object())) == '"\\"constructor\\""'
+    assert (
+        serializer.dumps(object(), default=lambda _: serializer.dumps(object()))
+        == '"\\"constructor\\""'
+    )
     assert serializer.dumps(object()) == '"constructor"'
     assert math.isnan(stdlib_json.loads(serializer.dumps(NAN, allow_nan=True)))
     assert math.isnan(stdlib_json.loads(safe_json_dumps(NAN, allow_nan=True)))
@@ -267,10 +280,10 @@ def test_serializer_compatibility_and_reentrant_default():
 def test_decoder_policy_is_not_changed():
     assert math.isnan(stdlib_json.loads("NaN"))
     from cells.json import JSONDecodeError, loads
+
     assert math.isnan(loads("NaN", backend="json"))
     with pytest.raises(JSONDecodeError):
         loads("NaN", backend="orjson")
-
 
 
 def test_encode_is_conversion_not_encoding_policy():
@@ -307,7 +320,6 @@ def test_float_subclass_non_finite(backend):
         dumps(Float("nan"), backend=backend, non_finite="error")
 
 
-
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_optimized_sequence_preserves_input_and_callback(backend):
     calls = []
@@ -335,10 +347,10 @@ def test_orjson_guard_indented_and_callback_collision():
         dumps({NAN: 1, "null": 2}, backend="orjson", indent=2)
     with pytest.raises(JSONEncodeError, match="collision"):
         dumps(object(), backend="orjson", default=lambda _: {NAN: 1, "null": 2})
-    assert stdlib_json.loads(dumps(
-        [{"null": 1}, {"null": 2}], backend="orjson", indent=2
-    )) == [{"null": 1}, {"null": 2}]
-
+    assert stdlib_json.loads(dumps([{"null": 1}, {"null": 2}], backend="orjson", indent=2)) == [
+        {"null": 1},
+        {"null": 2},
+    ]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -354,7 +366,9 @@ def test_mapping_copy_preserves_order_and_callback_count(backend):
     payload = {"first": 1, "middle": marker, "last": 3}
     encoded = dumps(payload, backend=backend, default=convert)
     assert list(stdlib_json.loads(encoded).items()) == [
-        ("first", 1), ("middle", 2), ("last", 3),
+        ("first", 1),
+        ("middle", 2),
+        ("last", 3),
     ]
     assert calls == [marker]
     assert payload["middle"] is marker
@@ -366,12 +380,12 @@ def test_collision_guard_numeric_tail_and_nested_keys(indent):
     data = {"nested": {NAN: 1, "null": 2}, "tail": [NAN] * 2000}
     with pytest.raises(JSONEncodeError, match="collision"):
         dumps(data, backend="orjson", indent=indent)
-    assert stdlib_json.loads(dumps(
-        {"null": 1, "tail": [NAN] * 10}, backend="orjson", indent=indent
-    )) == {"null": 1, "tail": [None] * 10}
-    assert stdlib_json.loads(dumps(
-        {"quoted": '"null":', "tail": [NAN]}, backend="orjson", indent=indent
-    )) == {"quoted": '"null":', "tail": [None]}
+    assert stdlib_json.loads(
+        dumps({"null": 1, "tail": [NAN] * 10}, backend="orjson", indent=indent)
+    ) == {"null": 1, "tail": [None] * 10}
+    assert stdlib_json.loads(
+        dumps({"quoted": '"null":', "tail": [NAN]}, backend="orjson", indent=indent)
+    ) == {"quoted": '"null":', "tail": [None]}
 
 
 def test_mapping_copy_preserves_skips_and_normalized_keys():
@@ -379,15 +393,20 @@ def test_mapping_copy_preserves_skips_and_normalized_keys():
     payload = {"first": Decimal("1.2"), object(): NAN, NAN: 2, "last": 3}
     output = dumps(payload, backend="json", skipkeys=True)
     assert list(stdlib_json.loads(output).items()) == [
-        ("first", 1.2), ("null", 2), ("last", 3),
+        ("first", 1.2),
+        ("null", 2),
+        ("last", 3),
     ]
 
 
-
 # Cross-path acceptance matrix. / 跨后端与入口验收矩阵。
-@pytest.mark.parametrize("entry", ["json.dumps", "json.dump", "orjson.dumps", "orjson.dump", "safe"])
+@pytest.mark.parametrize(
+    "entry", ["json.dumps", "json.dump", "orjson.dumps", "orjson.dump", "safe"]
+)
 @pytest.mark.parametrize("policy", ["null", "error", "allow_true", "allow_false"])
-@pytest.mark.parametrize("case", ["collision", "float_key", "decimal", "set", "callback", "literal"])
+@pytest.mark.parametrize(
+    "case", ["collision", "float_key", "decimal", "set", "callback", "literal"]
+)
 def test_non_finite_cross_path_matrix(entry, policy, case):
     calls = []
     marker = object()
@@ -402,7 +421,10 @@ def test_non_finite_cross_path_matrix(entry, policy, case):
         "decimal": ({"v": Decimal("NaN")}, {"v": None}),
         "set": ({"v": {NAN}}, {"v": [None]}),
         "callback": (marker, {"v": None}),
-        "literal": ({"NaN": "Infinity", "-Infinity": "NaN", "v": 'escaped "NaN"'}, {"NaN": "Infinity", "-Infinity": "NaN", "v": 'escaped "NaN"'}),
+        "literal": (
+            {"NaN": "Infinity", "-Infinity": "NaN", "v": 'escaped "NaN"'},
+            {"NaN": "Infinity", "-Infinity": "NaN", "v": 'escaped "NaN"'},
+        ),
     }[case]
     options = {
         "null": {"non_finite": "null"},
@@ -423,9 +445,7 @@ def test_non_finite_cross_path_matrix(entry, policy, case):
         dump(data, stream, backend=backend, **options)
         return stream.getvalue()
 
-    reject = case == "collision" or (
-        case != "literal" and policy in ("error", "allow_false")
-    )
+    reject = case == "collision" or (case != "literal" and policy in ("error", "allow_false"))
     if reject:
         with pytest.raises(JSONEncodeError):
             encode()
@@ -454,7 +474,8 @@ def test_native_fast_path_special_key_provenance_and_callbacks():
 
     data = {"NaN": 1, NAN: 2, "nested": [marker, {"Infinity": 3, INF: 4}]}
     assert stdlib_json.loads(dumps(data, backend="json", default=convert)) == {
-        "NaN": 1, "null": 2,
+        "NaN": 1,
+        "null": 2,
         "nested": [
             {"NaN": "literal", "null": None, "nested": ["NaN", None]},
             {"Infinity": 3, "null": 4},
@@ -468,29 +489,32 @@ def test_native_fast_path_quoted_tokens_and_nested_collisions():
     data = {"s": 'quote: "NaN", slash: \\ Infinity', "v": [NAN, INF, -INF]}
     for ensure_ascii in (True, False):
         assert stdlib_json.loads(dumps(data, backend="json", ensure_ascii=ensure_ascii)) == {
-            "s": data["s"], "v": [None, None, None],
+            "s": data["s"],
+            "v": [None, None, None],
         }
     with pytest.raises(JSONEncodeError, match="collision"):
         dumps({"outer": {NAN: 1, None: 2}}, backend="json")
 
 
-
 @pytest.mark.parametrize("backend", ["auto", "orjson"])
 def test_allow_nan_routes_once_to_stdlib(backend, monkeypatch):
     import orjson
-    from cells.json import adapter
 
     calls = []
+
     def fail(*args, **kwargs):
         raise AssertionError("orjson encoder was invoked")
+
     monkeypatch.setattr(orjson, "dumps", fail)
     marker = object()
+
     def convert(value):
         calls.append(value)
         return {"value": NAN}
+
     data = {"raw": INF, "custom": marker, "literal": "NaN"}
     expected = '{"raw":Infinity,"custom":{"value":NaN},"literal":"NaN"}'
-    options = dict(backend=backend, allow_nan=True, default=convert, separators=(",", ":"))
+    options = {"backend": backend, "allow_nan": True, "default": convert, "separators": (",", ":")}
     assert dumps(data, **options) == expected
     assert dumps(data, ensure_str=False, **options) == expected.encode("utf-8")
     assert calls == [marker, marker]
@@ -505,21 +529,33 @@ def test_allow_nan_routes_once_to_stdlib(backend, monkeypatch):
 
 def test_allow_nan_fallback_stdlib_options_and_explicit_policy():
     import orjson
+
     data = {"z": Decimal("NaN"), "a": "中文"}
-    assert dumps(data, backend="orjson", allow_nan=True, indent=4, sort_keys=True, ensure_ascii=False) == stdlib_json.dumps(
+    assert dumps(
+        data, backend="orjson", allow_nan=True, indent=4, sort_keys=True, ensure_ascii=False
+    ) == stdlib_json.dumps(
         data, allow_nan=True, indent=4, sort_keys=True, ensure_ascii=False, default=float
     )
-    assert dumps(data, backend="orjson", allow_nan=True, non_finite="null",
-                 option=orjson.OPT_SORT_KEYS, ensure_ascii=False) == '{"a":"中文","z":null}'
+    assert (
+        dumps(
+            data,
+            backend="orjson",
+            allow_nan=True,
+            non_finite="null",
+            option=orjson.OPT_SORT_KEYS,
+            ensure_ascii=False,
+        )
+        == '{"a":"中文","z":null}'
+    )
     with pytest.raises(JSONEncodeError):
         dumps(data, backend="orjson", allow_nan=True, non_finite="error")
     # Encoding capability does not change native decoder grammar.
-    from cells.json import loads, JSONDecodeError
+    from cells.json import JSONDecodeError, loads
+
     encoded = dumps(NAN, backend="orjson", allow_nan=True)
     assert math.isnan(loads(encoded, backend="json"))
     with pytest.raises(JSONDecodeError):
         loads(encoded, backend="orjson")
-
 
 
 def test_stdlib_native_strict_callback_once_per_occurrence():
@@ -531,8 +567,9 @@ def test_stdlib_native_strict_callback_once_per_occurrence():
         return {"v": 1.0 if len(calls) == 1 else NAN}
 
     with pytest.raises(JSONEncodeError, match=r"\$\.second\.v"):
-        dumps({"first": marker, "second": marker}, backend="json",
-              non_finite="error", default=convert)
+        dumps(
+            {"first": marker, "second": marker}, backend="json", non_finite="error", default=convert
+        )
     assert calls == [marker, marker]
 
 
@@ -545,11 +582,16 @@ def test_stdlib_native_strict_only_visits_callback_on_demand():
         return 1.0
 
     with pytest.raises(JSONEncodeError, match=r"\$\.bad\[1\]"):
-        dumps({"bad": [1.0, NAN], "later": marker}, backend="json",
-              non_finite="error", default=convert)
+        dumps(
+            {"bad": [1.0, NAN], "later": marker},
+            backend="json",
+            non_finite="error",
+            default=convert,
+        )
     assert calls == []
-    assert dumps({"ok": marker}, backend="json", non_finite="error",
-                 default=convert) == '{"ok": 1.0}'
+    assert (
+        dumps({"ok": marker}, backend="json", non_finite="error", default=convert) == '{"ok": 1.0}'
+    )
     assert calls == [marker]
 
 
@@ -576,10 +618,17 @@ def test_stdlib_native_strict_keeps_collision_guard_and_skipkeys():
         calls.append(value)
         return 2
 
-    assert dumps({marker: NAN, "ok": marker}, backend="json", skipkeys=True,
-                 non_finite="error", default=convert) == '{"ok": 2}'
+    assert (
+        dumps(
+            {marker: NAN, "ok": marker},
+            backend="json",
+            skipkeys=True,
+            non_finite="error",
+            default=convert,
+        )
+        == '{"ok": 2}'
+    )
     assert calls == [marker]
-
 
 
 def test_streaming_null_keeps_values_keys_and_callback_count():
@@ -595,7 +644,8 @@ def test_streaming_null_keeps_values_keys_and_callback_count():
     stream = io.StringIO()
     serializer.dump(data, stream, default=convert)
     assert stdlib_json.loads(stream.getvalue()) == {
-        "values": [1.0, 2.0, None, {"v": None}, [3.0, None]], "null": 4,
+        "values": [1.0, 2.0, None, {"v": None}, [3.0, None]],
+        "null": 4,
     }
     assert calls == [marker]
     assert math.isnan(data["values"][2])
