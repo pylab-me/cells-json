@@ -91,11 +91,11 @@ payload = safe_json_dumps(
 | `check_circular=False` | 受け付けるが、標準ライブラリと同じ循環参照の動作は保証しない |
 | `non_finite="null"`（デフォルト） | 非有限値は `null`、非有限浮動小数点キーは文字列 `"null"` に変換。キーの衝突は `JSONEncodeError` |
 | `non_finite="error"` | 対応。最初の非有限浮動小数点のパスを示す `JSONEncodeError` を送出 |
-| `allow_nan` | 互換パラメータ：`False` は `error`、`True` は標準ライブラリの非有限値を許可し、orjson では `JSONEncodeError`。明示的な `non_finite` が優先 |
+| `allow_nan` | 互換パラメータ：`False` は `error`、`True` は標準ライブラリのエンコーダを選択（orjson 指定時も含む）。明示的な `non_finite` が優先 |
 | カスタムエンコーダー・デコーダーの `cls` | `backend="json"` が必要 |
 | `object_hook`、`object_pairs_hook`、`parse_float`、`parse_int`、`parse_constant` | `backend="json"` が必要 |
 
-非有限値ポリシーはエンコード専用です。`allow_nan=True` は `backend="json"` で NaN/Infinity を保持し、orjson はこのモードを明示的に拒否します（明示的な `non_finite` が優先）。エンコード中は入力を変更しないでください。デコードはネイティブ backend の動作を維持します。明示的な `default` とカスタム Encoder の `default()` は型変換に優先されます。
+非有限値ポリシーはエンコード専用です。`allow_nan=True` は `backend="orjson"` または `"auto"` でも標準ライブラリのエンコーダを選択します（明示的な `non_finite` が優先）。非ゼロの orjson `option` は互換性がないため `JSONEncodeError`。orjson 選択時の `ensure_str=False` は bytes を維持します。NaN/Infinity のデコードには `backend="json"` を使用してください。エンコード中は入力を変更しないでください。デコードはネイティブ backend の動作を維持します。明示的な `default` とカスタム Encoder の `default()` は型変換に優先されます。
 
 たとえば、解析時に十進数の値を保持する場合は、標準ライブラリのバックエンドを使用します。
 

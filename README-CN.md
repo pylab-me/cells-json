@@ -91,11 +91,11 @@ payload = safe_json_dumps(
 | `check_circular=False` | 接受该参数，但不保证与标准库的循环引用语义一致 |
 | `non_finite="null"`（默认） | 非有限值编码为 `null`；非有限浮点键编码为字符串 `"null"`，键归一化冲突时抛 `JSONEncodeError` |
 | `non_finite="error"` | 支持；抛 `JSONEncodeError` 并指出首个非有限浮点的位置路径 |
-| `allow_nan` | 兼容参数：`False` 等价于 `error`，`True` 允许标准库原生非有限数值；orjson 不支持并抛 `JSONEncodeError`；显式 `non_finite` 优先 |
+| `allow_nan` | 兼容参数：`False` 等价于 `error`，`True` 在编码入口选择标准库（包括请求 orjson 时）；显式 `non_finite` 优先 |
 | 自定义编码器或解码器 `cls` | 需要 `backend="json"` |
 | `object_hook`、`object_pairs_hook`、`parse_float`、`parse_int`、`parse_constant` | 需要 `backend="json"` |
 
-非有限值策略仅作用于编码。`allow_nan=True` 在 `backend="json"` 保留原生 NaN/Infinity 标记，orjson 明确拒绝该模式（显式 `non_finite` 覆盖时除外）。编码过程中不得修改输入对象树；异常键归一化依赖稳定的键来源。解码沿用后端原生语义。显式 `default` 和自定义标准库 Encoder 的 `default()` 保持类型转换优先级。
+非有限值策略仅作用于编码。`allow_nan=True` 在编码入口选择标准库，即使指定 `backend="orjson"` 或 `"auto"`；显式 `non_finite` 优先。非零 orjson `option` 无法等价保留，因此明确抛出 `JSONEncodeError`；标准库参数正常生效。选择 orjson 的适配器在 `ensure_str=False` 时仍返回 bytes。NaN/Infinity 请使用 `backend="json"` 解码，orjson 原生解码拒绝非标准标记。编码过程中不得修改输入对象树；异常键归一化依赖稳定的键来源。解码沿用后端原生语义。显式 `default` 和自定义标准库 Encoder 的 `default()` 保持类型转换优先级。
 
 例如，解析时需要保留十进制数，可使用标准库后端：
 
