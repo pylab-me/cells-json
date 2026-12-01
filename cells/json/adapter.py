@@ -10,7 +10,8 @@ from enum import Enum
 from functools import lru_cache
 from typing import Any, Union
 
-from . import serializer as _serializer_module
+from ._dependencies import HAS_NUMPY, HAS_ORJSON, orjson
+from ._dependencies import np as _np
 from .exceptions import CircularReferenceError, JSONDecodeError, JSONEncodeError
 from .serializer import (
     NonFinitePolicy,
@@ -22,14 +23,6 @@ from .serializer import (
     resolve_non_finite,
 )
 
-
-try:
-    import orjson
-
-    HAS_ORJSON = True
-except ImportError:
-    HAS_ORJSON = False
-    orjson = None
 
 _SERIALIZER_CONFIG_KEYS = {
     "strict",
@@ -158,11 +151,7 @@ def _orjson_error_validator(option: int, skipkeys: bool):
     seen: set[int] = set()
     passthrough = bool(option & orjson.OPT_PASSTHROUGH_SUBCLASS)
     non_str_keys = bool(option & orjson.OPT_NON_STR_KEYS)
-    np = (
-        _serializer_module.np
-        if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY
-        else None
-    )
+    np = _np if HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY else None
 
     def visit_sequence(obj: Any, path: tuple) -> None:
         """Avoid recursive calls and path allocation for finite primitives. / 有限原生标量无需递归调用及路径分配。"""

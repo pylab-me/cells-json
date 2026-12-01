@@ -16,22 +16,9 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
+from ._dependencies import HAS_NUMPY, HAS_PANDAS, np, pd
 from .exceptions import CircularReferenceError, JSONEncodeError, JSONSerializationError
 
-
-try:
-    import numpy as np
-
-    HAS_NUMPY = True
-except ImportError:
-    HAS_NUMPY = False
-
-try:
-    import pandas as pd
-
-    HAS_PANDAS = True
-except ImportError:
-    HAS_PANDAS = False
 
 NonFinitePolicy = Literal["null", "error"]
 _EncodingPolicy = Literal["null", "error", "native"]
