@@ -47,7 +47,7 @@ jobs:
           python-version: '3.14'
           cache: pip
           cache-dependency-path: setup.py
-      - run: python -m pip install packaging build twine pytest
+      - run: python -m pip install packaging build twine pytest numpy
       - name: Resolve version and source
         id: version
         env:
@@ -110,7 +110,7 @@ jobs:
         run: |
           python -m twine check delivery/dist/*
           python -m pip install delivery/dist/*.whl
-          cp tests/test_serializer.py "$RUNNER_TEMP/test_serializer.py"
+          cp -R tests "$RUNNER_TEMP/tests"
           cd "$RUNNER_TEMP"
           python -I - <<'PY'
           import os
@@ -122,7 +122,7 @@ jobs:
           assert Version(version("cells-json")) == Version(json.__VERSION__) == expected
           assert json.loads(json.dumps({"ok": True})) == {"ok": True}
           PY
-          python -m pytest test_serializer.py -v
+          python -m pytest tests -q
       - name: Benchmark versioned build
         if: steps.version.outputs.tag != 'rolling' && steps.artifact.outputs.reused != 'true'
         run: |
@@ -137,10 +137,20 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  windows:
-    name: 'CI: TEST (Windows)'
+  compatibility:
+    name: 'CI: TEST (${{ matrix.os }}, Python ${{ matrix.python }})'
     needs: build
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Test the minimum supported Python on the current runner.
+          # 在当前 Runner 上验证最低支持的 Python 版本。
+          - os: ubuntu-latest
+            python: '3.10'
+          - os: windows-latest
+            python: '3.14'
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -148,7 +158,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.14'
+          python-version: ${{ matrix.python }}
       - uses: actions/download-artifact@v8
         with:
           name: cells-json-delivery
@@ -158,8 +168,8 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          python -m pip install pytest packaging delivery/dist/*.whl
-          cp tests/test_serializer.py "$RUNNER_TEMP/test_serializer.py"
+          python -m pip install pytest packaging numpy delivery/dist/*.whl
+          cp -R tests "$RUNNER_TEMP/tests"
           cd "$RUNNER_TEMP"
           python -I - <<'PY'
           import os
@@ -169,11 +179,11 @@ jobs:
 
           assert Version(version("cells-json")) == Version(json.__VERSION__) == Version(os.environ["VERSION"])
           PY
-          python -m pytest test_serializer.py -v
+          python -m pytest tests -q
 
   github:
     name: 'REL: github'
-    needs: [build, windows]
+    needs: [build, compatibility]
     if: github.event_name != 'pull_request' && needs.build.outputs.reused != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -258,10 +268,10 @@ jobs:
 
   pypi:
     name: 'REL: PYPI'
-    needs: [build, windows, github]
+    needs: [build, compatibility, github]
     if: >-
       !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_pypi &&
-      needs.build.result == 'success' && needs.windows.result == 'success' &&
+      needs.build.result == 'success' && needs.compatibility.result == 'success' &&
       (needs.build.outputs.changed != 'true' || needs.github.result == 'success')
     runs-on: ubuntu-latest
     environment: pypi
@@ -279,7 +289,7 @@ jobs:
 
   storage:
     name: 'REL: S3/R2'
-    needs: [build, windows]
+    needs: [build, compatibility]
     if: github.event_name != 'pull_request' && needs.build.outputs.tag != 'rolling'
     runs-on: ubuntu-latest
     env:

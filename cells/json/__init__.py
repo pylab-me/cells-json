@@ -18,7 +18,7 @@ from .exceptions import (
     JSONSerializationError,
     UnsupportedTypeError,
 )
-from .serializer import UniversalSerializer, safe_json_dumps
+from .serializer import NonFinitePolicy, UniversalSerializer, safe_json_dumps
 from .utils import prettify_json
 from .version import __VERSION__
 
@@ -26,6 +26,7 @@ from .version import __VERSION__
 __all__ = [
     # Core serializers / 核心序列化器
     "UniversalSerializer",
+    "NonFinitePolicy",
     "safe_json_dumps",
     # Exception classes / 异常类
     "JSONSerializationError",
