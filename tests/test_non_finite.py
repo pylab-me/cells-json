@@ -309,3 +309,36 @@ def test_float_subclass_non_finite(backend):
 
     with pytest.raises(JSONEncodeError):
         dumps(Float("nan"), backend=backend, non_finite="error")
+
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_optimized_sequence_preserves_input_and_callback(backend):
+    calls = []
+
+    class Custom:
+        pass
+
+    marker = Custom()
+
+    def convert(value):
+        calls.append(value)
+        return {"value": 2}
+
+    data = [1.0, 2, "text", None, NAN, marker, (3.0, 4)]
+    output = dumps(data, backend=backend, default=convert)
+    assert stdlib_json.loads(output) == [1.0, 2, "text", None, None, {"value": 2}, [3.0, 4]]
+    assert calls == [marker]
+    assert math.isnan(data[4])
+    assert data[5] is marker
+    assert isinstance(data[6], tuple)
+
+
+def test_orjson_guard_indented_and_callback_collision():
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps({NAN: 1, "null": 2}, backend="orjson", indent=2)
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps(object(), backend="orjson", default=lambda _: {NAN: 1, "null": 2})
+    assert stdlib_json.loads(dumps(
+        [{"null": 1}, {"null": 2}], backend="orjson", indent=2
+    )) == [{"null": 1}, {"null": 2}]

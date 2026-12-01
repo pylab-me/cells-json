@@ -325,20 +325,26 @@ def _convert_mapping(
     result = {}
     null_key_present = False
     changed = False
+    error_mode = policy == "error"
+    null_mode = policy == "null"
     for key, value in obj.items():
-        # @AI: A skipped key must never trigger value conversion or validation.
-        # 被跳过的键不得触发对应值的转换或校验。
-        if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
-            changed = True
-            continue
-
-        child_path = _policy_path(path, key) if policy == "error" else path
-        new_key = _convert_key(key, policy, child_path, recursive)
+        # @AI: Ordinary string keys need neither conversion nor type filtering.
+        # 普通字符串键无需转换或类型过滤。
+        if type(key) is str:
+            new_key = key
+            child_path = _policy_path(path, key) if error_mode else path
+        else:
+            # A skipped key must never trigger value conversion or validation.
+            # 被跳过的键不得触发对应值的转换或校验。
+            if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
+                changed = True
+                continue
+            child_path = _policy_path(path, key) if error_mode else path
+            new_key = _convert_key(key, policy, child_path, recursive)
 
         # JSON keys are strings; None and "null" share the same encoded key.
-        # JSON 对象键为字符串；None 与 "null" 的编码键相同，必须避免冲突。
-        is_null_key = new_key is None or isinstance(new_key, str) and new_key == "null"
-        if policy == "null" and is_null_key:
+        # JSON 对象键为字符串；None 与 "null" 的编码键相同。
+        if null_mode and (new_key is None or isinstance(new_key, str) and new_key == "null"):
             if null_key_present:
                 raise JSONEncodeError(key, f"non-finite/null dict key collision at {path}")
             null_key_present = True
@@ -357,16 +363,38 @@ def _convert_sequence(
     *,
     recursive: bool,
 ) -> list | tuple:
-    """Convert sequence items; preserve native tuple/list representation when possible. / 转换序列成员，尽可能保留原生 tuple/list 表示。"""
-    result = [
-        convert(item, f"{path}[{index}]" if policy == "error" else path)
-        for index, item in enumerate(obj)
-    ]
-    if not recursive and all(a is b for a, b in zip(obj, result)):
+    """Convert sequences with copy-on-first-change. / 序列仅在首次发生变化时复制。"""
+    error_mode = policy == "error"
+    native_mode = policy == "native"
+    result = [] if recursive else None
+    for index, item in enumerate(obj):
+        # @AI: Exact primitive types can bypass recursive dispatch.
+        # 精确匹配的原生标量可跳过递归分派。
+        kind = type(item)
+        if kind is float:
+            if native_mode or math.isfinite(item):
+                child = item
+            elif error_mode:
+                raise _non_finite_error(item, f"{path}[{index}]")
+            else:
+                child = None
+        elif item is None or kind in (str, int, bool):
+            child = item
+        else:
+            child = convert(item, f"{path}[{index}]" if error_mode else path)
+
+        if result is None:
+            if child is item:
+                continue
+            result = list(obj[:index])
+        result.append(child)
+
+    if result is None:
         return obj
-    if recursive or isinstance(obj, (list, set)):
+    if recursive or isinstance(obj, list):
         return result
     return tuple(result)
+
 
 
 # Traversal and dispatch / 遍历与分派
