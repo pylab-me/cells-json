@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
+from dataclasses import fields, is_dataclass
+from enum import Enum
 from functools import lru_cache
 from typing import Any, Union
 
 from .exceptions import CircularReferenceError, JSONDecodeError, JSONEncodeError
-from .serializer import UniversalSerializer
+from . import serializer as _serializer_module
+from .serializer import (
+    NonFinitePolicy, UniversalSerializer, _EncodingPolicy, _non_finite_error,
+    _policy_path, _stdlib_dumps, resolve_non_finite,
+)
 
 
 try:
@@ -19,13 +26,11 @@ except ImportError:
     orjson = None
 
 
-_NATIVE_ENCODE_EXCEPTIONS: tuple[type[Exception], ...] = (TypeError, ValueError)
 _SERIALIZER_CONFIG_KEYS = {
     "strict",
     "ignore_unknown",
     "fail_on_circular",
     "use_dict",
-    "non_finite",
 }
 _ORJSON_SAFE_DUMPS_KWARGS = {"default"}
 _ORJSON_SAFE_LOADS_KWARGS = set()
@@ -73,21 +78,110 @@ def _is_json_basic_key(key: Any) -> bool:
     return isinstance(key, _JSON_BASIC_KEY_TYPES)
 
 
-def _filter_unsupported_keys(obj: Any) -> Any:
-    if isinstance(obj, dict):
-        filtered_dict: dict[Any, Any] = {}
-        for key, value in obj.items():
-            if not _is_json_basic_key(key):
-                continue
-            filtered_dict[key] = _filter_unsupported_keys(value)
-        return filtered_dict
-    if isinstance(obj, list):
-        return [_filter_unsupported_keys(item) for item in obj]
-    if isinstance(obj, tuple):
-        return tuple(_filter_unsupported_keys(item) for item in obj)
-    if isinstance(obj, set):
-        return {_filter_unsupported_keys(item) for item in obj}
-    return obj
+def _filter_unsupported_keys(obj: Any, seen: set[int] | None = None) -> Any:
+    if not isinstance(obj, (dict, list, tuple)):
+        return obj
+    seen = set() if seen is None else seen
+    identity = id(obj)
+    if identity in seen:
+        raise CircularReferenceError(obj)
+    seen.add(identity)
+    try:
+        if isinstance(obj, dict):
+            return {
+                key: _filter_unsupported_keys(value, seen)
+                for key, value in obj.items() if _is_json_basic_key(key)
+            }
+        values = [_filter_unsupported_keys(value, seen) for value in obj]
+        return tuple(values) if isinstance(obj, tuple) else values
+    finally:
+        seen.remove(identity)
+
+
+def _check_null_key_collisions(result: bytes) -> None:
+    # @AI: Keep orjson's native path; only parse if at least two null keys
+    # might collide. Ordinary values containing null do not trigger parsing.
+    if result.count(b'"null":') < 2:
+        return
+
+    def check_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if sum(key == "null" for key, _ in pairs) > 1:
+            raise JSONEncodeError(message='non-finite/null dict key collision: "null"')
+        return dict(pairs)
+
+    json.loads(result, object_pairs_hook=check_pairs)
+
+
+def _orjson_error_validator(option: int, skipkeys: bool):
+    """Validate native values without substituting another encoder for orjson."""
+    paths: dict[int, str] = {}
+    seen: set[int] = set()
+    passthrough = bool(option & orjson.OPT_PASSTHROUGH_SUBCLASS)
+    non_str_keys = bool(option & orjson.OPT_NON_STR_KEYS)
+
+    def visit(obj: Any, path: str = "$") -> None:
+        kind = type(obj)
+        if kind is float:
+            if not math.isfinite(obj):
+                raise _non_finite_error(obj, path)
+            return
+        if obj is None or kind in (str, int, bool):
+            return
+        if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY:
+            np = _serializer_module.np
+            if kind in (np.float16, np.float32, np.float64):
+                if not np.isfinite(obj):
+                    raise _non_finite_error(obj, path)
+                return
+            if (
+                kind is np.ndarray and obj.flags.c_contiguous and obj.dtype.isnative
+                and obj.ndim > 0 and obj.dtype.kind == "f" and obj.dtype.itemsize in (2, 4, 8)
+            ):
+                bad = ~np.isfinite(obj)
+                if bad.any():
+                    index = np.unravel_index(int(bad.argmax()), obj.shape)
+                    value_path = path + "".join(f"[{i}]" for i in index)
+                    raise _non_finite_error(obj[index], value_path)
+                return
+        if isinstance(obj, Enum):
+            visit(obj.value, path)
+            return
+        mapping = isinstance(obj, dict) and (kind is dict or not passthrough)
+        sequence = kind is tuple or isinstance(obj, list) and (kind is list or not passthrough)
+        dataclass = (
+            is_dataclass(obj) and not isinstance(obj, type)
+            and not option & orjson.OPT_PASSTHROUGH_DATACLASS
+        )
+        if not (mapping or sequence or dataclass):
+            paths.setdefault(id(obj), path)
+            return
+        identity = id(obj)
+        if identity in seen:
+            raise CircularReferenceError(obj, path)
+        seen.add(identity)
+        try:
+            if mapping:
+                for key, value in obj.items():
+                    if skipkeys and not _is_json_basic_key(key):
+                        continue
+                    child_path = _policy_path(path, key)
+                    if non_str_keys and (
+                        isinstance(key, float) and not math.isfinite(key)
+                        or isinstance(key, Enum) and type(key.value) is float
+                        and not math.isfinite(key.value)
+                    ):
+                        raise _non_finite_error(key, child_path, key=True)
+                    visit(value, child_path)
+            elif sequence:
+                for index, value in enumerate(obj):
+                    visit(value, f"{path}[{index}]")
+            else:
+                for field in fields(obj):
+                    visit(getattr(obj, field.name), _policy_path(path, field.name))
+        finally:
+            seen.remove(identity)
+
+    return visit, paths
 
 
 def _is_default_json_encoder(cls: Any) -> bool:
@@ -188,28 +282,6 @@ class JSONAdapter:
             ]:
                 self._orjson_option |= getattr(orjson, opt_name, 0)
 
-    def _apply_policy(self, obj: Any, default: Any) -> Any:
-        """Convert a tree with the effective default and apply the non-finite policy.
-
-        Conversion must precede the policy walk: non-finite floats are often
-        created by conversion itself (Decimal, numpy scalars, to_dict()).
-        A per-call default replaces the adapter serializer's default for this
-        conversion only.
-        """
-        base = self._serializer
-        if default is None:
-            serializer = base
-        else:
-            serializer = UniversalSerializer(
-                default=default,
-                strict=base._strict,
-                ignore_unknown=base._ignore_unknown,
-                fail_on_circular=base._fail_on_circular,
-                use_dict=base._use_dict,
-                non_finite=base.non_finite,
-            )
-        return serializer._convert_with_policy(obj)
-
     def dumps(
         self,
         obj: Any,
@@ -224,23 +296,14 @@ class JSONAdapter:
         sort_keys: bool = False,
         ensure_str: bool = True,
         option: int | None = None,
+        non_finite: NonFinitePolicy | None = None,
+        allow_nan: bool | None = None,
         **kwargs: Any,
     ) -> Union[str, bytes]:
-        if "allow_nan" in kwargs:
-            raise TypeError(
-                "dumps() parameter 'allow_nan' was removed; "
-                "use non_finite='null' or non_finite='error' instead"
-            )
+        policy = resolve_non_finite(non_finite, allow_nan, self._non_finite)
         ensure_str = self._ensure_str if self._ensure_str is not None else ensure_str
         try:
             use_orjson = HAS_ORJSON and self._backend != "json"
-            # @AI: orjson already normalizes non-finite floats to null, so the
-            # default policy costs nothing on the fast path. Every other
-            # combination (error policy on either backend, null policy on the
-            # stdlib backend) is enforced on the converted tree before dispatch.
-            if self._non_finite == "error" or not use_orjson:
-                obj = self._apply_policy(obj, default)
-                default = None
             if use_orjson:
                 validated_option = _validate_orjson_dumps_parameters(
                     skipkeys=skipkeys,
@@ -256,13 +319,14 @@ class JSONAdapter:
                     serialized_obj,
                     default=default,
                     option=validated_option if option is None else (option | validated_option),
+                    policy=policy, skipkeys=skipkeys,
                     **kwargs,
                 )
                 if ensure_ascii:
                     result = _ensure_ascii_json_bytes(result)
             else:
-                result = self._json_dumps(
-                    obj,
+                result = _stdlib_dumps(
+                    obj, policy=policy, fallback=self._serializer.default,
                     skipkeys=skipkeys,
                     ensure_ascii=ensure_ascii,
                     check_circular=check_circular,
@@ -279,42 +343,8 @@ class JSONAdapter:
             return result
         except (JSONEncodeError, CircularReferenceError):
             raise
-        except _NATIVE_ENCODE_EXCEPTIONS as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             raise JSONEncodeError(obj, str(exc)) from exc
-
-    def _json_dumps(
-        self,
-        obj: Any,
-        *,
-        skipkeys: bool,
-        ensure_ascii: bool,
-        check_circular: bool,
-        cls: Any,
-        indent: int | str | None,
-        separators: tuple[str, str] | None,
-        default: Any,
-        sort_keys: bool,
-        **kwargs: Any,
-    ) -> str:
-        effective_default = self._serializer.default if default is None else default
-        json_cls = json.JSONEncoder if cls is None else cls
-        return json.dumps(
-            obj,
-            skipkeys=skipkeys,
-            ensure_ascii=ensure_ascii,
-            check_circular=check_circular,
-            # @AI: The non-finite policy was already applied to the tree in
-            # dumps(); allow_nan=False is the safety net so a value produced
-            # by a caller-supplied default during encoding can never leak an
-            # Infinity/NaN token into the output.
-            allow_nan=False,
-            cls=json_cls,
-            indent=indent,
-            separators=separators,
-            default=effective_default,
-            sort_keys=sort_keys,
-            **kwargs,
-        )
 
     def _orjson_dumps(
         self,
@@ -322,11 +352,44 @@ class JSONAdapter:
         *,
         default: Any,
         option: int | None,
+        policy: _EncodingPolicy,
+        skipkeys: bool,
         **kwargs: Any,
     ) -> bytes:
         effective_option = self._orjson_option if option is None else (option | self._orjson_option)
         effective_default = self._serializer.default if default is None else default
-        return orjson.dumps(obj, default=effective_default, option=effective_option, **kwargs)
+        failure: JSONEncodeError | None = None
+        if policy == "error":
+            visit, paths = _orjson_error_validator(effective_option, skipkeys)
+            visit(obj)
+
+            def checked_default(value: Any) -> Any:
+                nonlocal failure
+                converted = effective_default(value)
+                if skipkeys:
+                    converted = _filter_unsupported_keys(converted)
+                try:
+                    visit(converted, paths.get(id(value), "$"))
+                except JSONEncodeError as exc:
+                    failure = exc
+                    raise
+                return converted
+
+            callback = checked_default
+        elif skipkeys:
+            def callback(value: Any) -> Any:
+                return _filter_unsupported_keys(effective_default(value))
+        else:
+            callback = effective_default
+        try:
+            result = orjson.dumps(obj, default=callback, option=effective_option, **kwargs)
+        except orjson.JSONEncodeError:
+            if failure is not None:
+                raise failure
+            raise
+        if effective_option & orjson.OPT_NON_STR_KEYS:
+            _check_null_key_collisions(result)
+        return result
 
     def dump(
         self,
@@ -342,6 +405,8 @@ class JSONAdapter:
         default: Any = None,
         sort_keys: bool = False,
         option: int | None = None,
+        non_finite: NonFinitePolicy | None = None,
+        allow_nan: bool | None = None,
         **kwargs: Any,
     ) -> None:
         result = self.dumps(
@@ -356,6 +421,8 @@ class JSONAdapter:
             sort_keys=sort_keys,
             ensure_str=False,
             option=option,
+            non_finite=non_finite,
+            allow_nan=allow_nan,
             **kwargs,
         )
         if isinstance(result, str):
@@ -481,8 +548,10 @@ def dumps(
     use_builtin: bool = True,
     ensure_str: bool = True,
     option: int | None = None,
+    non_finite: NonFinitePolicy | None = None,
+    allow_nan: bool | None = None,
     **kwargs: Any,
-) -> str:
+) -> str | bytes:
     serializer_config = _extract_serializer_config(kwargs)
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin, config=serializer_config)
     return adapter.dumps(
@@ -497,6 +566,8 @@ def dumps(
         sort_keys=sort_keys,
         ensure_str=ensure_str,
         option=option,
+        non_finite=non_finite,
+        allow_nan=allow_nan,
         **kwargs,
     )
 
@@ -516,6 +587,8 @@ def dump(
     backend: str = "auto",
     use_builtin: bool = True,
     option: int | None = None,
+    non_finite: NonFinitePolicy | None = None,
+    allow_nan: bool | None = None,
     **kwargs: Any,
 ) -> None:
     serializer_config = _extract_serializer_config(kwargs)
@@ -532,6 +605,8 @@ def dump(
         default=default,
         sort_keys=sort_keys,
         option=option,
+        non_finite=non_finite,
+        allow_nan=allow_nan,
         **kwargs,
     )
 
