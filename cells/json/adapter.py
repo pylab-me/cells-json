@@ -371,6 +371,22 @@ class JSONAdapter:
         try:
             use_orjson = HAS_ORJSON and self._backend != "json"
             if use_orjson:
+                if policy == "native":
+                    raise JSONEncodeError(message='allow_nan=True is unsupported by orjson; use backend="json"')
+                if (
+                    policy == "null" and not skipkeys and cls in (None, json.JSONEncoder)
+                    and indent is None and not sort_keys and not kwargs
+                    and (separators is None or separators == (",", ":"))
+                ):
+                    result = orjson.dumps(
+                        obj, default=self._serializer.default if default is None else default,
+                        option=self._orjson_option if option is None else option | self._orjson_option,
+                    )
+                    if (self._orjson_option if option is None else option | self._orjson_option) & orjson.OPT_NON_STR_KEYS:
+                        _check_null_key_collisions(result)
+                    if ensure_ascii:
+                        result = _ensure_ascii_json_bytes(result)
+                    return result.decode("utf-8") if ensure_str else result
                 validated_option = _validate_orjson_dumps_parameters(
                     skipkeys=skipkeys,
                     check_circular=check_circular,
