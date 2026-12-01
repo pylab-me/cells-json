@@ -7,6 +7,9 @@ just to raw floats in the input tree.
 """
 
 import io
+import json as stdlib_json
+import math
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
@@ -25,7 +28,7 @@ from cells.json import (
 INF = float("inf")
 NAN = float("nan")
 
-BACKENDS = ["auto", "json"]
+BACKENDS = ["auto", "json", "orjson"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -85,13 +88,23 @@ def test_key_types_preserved_in_error_mode():
     assert '"true"' in out and '"2"' in out
 
 
-def test_allow_nan_removed():
-    with pytest.raises(TypeError, match="non_finite"):
-        dumps({"a": 1}, allow_nan=False)
-    with pytest.raises(TypeError, match="non_finite"):
-        JSONAdapter().dumps({"a": 1}, allow_nan=False)
-    with pytest.raises(TypeError, match="non_finite"):
-        UniversalSerializer().dumps({"a": 1}, allow_nan=False)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_allow_nan_compatibility(backend):
+    assert stdlib_json.loads(dumps(NAN, backend=backend)) is None
+    with pytest.raises(JSONEncodeError):
+        dumps(NAN, backend=backend, allow_nan=False)
+    native = stdlib_json.loads(dumps(NAN, backend=backend, allow_nan=True))
+    if backend == "json":
+        assert math.isnan(native)
+    else:
+        assert native is None
+    assert dumps(NAN, backend=backend, allow_nan=True, non_finite="null") == "null"
+    with pytest.raises(JSONEncodeError):
+        JSONAdapter(backend=backend).dumps(NAN, allow_nan=False)
+    assert JSONAdapter(backend=backend, non_finite="error").dumps(
+        NAN, non_finite="null"
+    ) == "null"
+
 
 
 def test_adapter_and_serializer_entry_points():
@@ -131,3 +144,130 @@ def test_circular_still_reported():
 def test_mixed_types_still_convert():
     out = dumps({"when": datetime(2026, 1, 1), "amt": Decimal("1.5")}, non_finite="error")
     assert "2026-01-01" in out and "1.5" in out
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("policy", ["null", "error"])
+def test_default_takes_precedence(backend, policy):
+    assert dumps(Decimal("1.20"), default=str, backend=backend, non_finite=policy) == '"1.20"'
+    assert dumps({1, 2}, default=lambda _: "set", backend=backend, non_finite=policy) == '"set"'
+    assert stdlib_json.loads(dumps(
+        object(), default=lambda _: {"nested": 2}, backend=backend, non_finite=policy
+    )) == {"nested": 2}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_default_produced_non_finite_path(backend):
+    callback = lambda _: {"value": NAN}
+    with pytest.raises(JSONEncodeError, match=r"\$\.obj\.value"):
+        dumps({"obj": object()}, default=callback, backend=backend, non_finite="error")
+    assert stdlib_json.loads(dumps(
+        {"obj": object()}, default=callback, backend=backend
+    )) == {"obj": {"value": None}}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_null_key_collision_is_not_silent(backend):
+    for data in ({NAN: "a", None: "b", INF: "c"}, {NAN: "a", "null": "b"}):
+        with pytest.raises(JSONEncodeError, match="collision"):
+            dumps(data, backend=backend)
+    assert stdlib_json.loads(dumps({NAN: "a"}, backend=backend)) == {"null": "a"}
+    assert stdlib_json.loads(dumps(
+        [{"null": 1}, {"null": 2}], backend=backend
+    )) == [{"null": 1}, {"null": 2}]
+
+
+def test_recursive_non_finite_key_policy():
+    assert stdlib_json.loads(safe_json_dumps({NAN: 1})) == {"null": 1}
+    with pytest.raises(JSONEncodeError, match="dict key"):
+        safe_json_dumps({NAN: 1}, non_finite="error")
+    with pytest.raises(JSONEncodeError, match="collision"):
+        safe_json_dumps({NAN: 1, "null": 2})
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_skipkeys_before_value_policy(backend):
+    assert stdlib_json.loads(dumps(
+        {(1, 2): NAN, "ok": 1}, backend=backend, skipkeys=True, non_finite="error"
+    )) == {"ok": 1}
+
+
+def test_custom_encoder_preserves_default_dispatch():
+    class ComplexEncoder(stdlib_json.JSONEncoder):
+        def default(self, obj):
+            if isinstance(obj, complex):
+                return [obj.real, obj.imag]
+            return super().default(obj)
+
+    assert stdlib_json.loads(dumps(1 + 2j, backend="json", cls=ComplexEncoder)) == [1, 2]
+    assert stdlib_json.loads(dumps(
+        complex(1, NAN), backend="json", cls=ComplexEncoder
+    )) == [1, None]
+    with pytest.raises(JSONEncodeError, match=r"\$\[1\]"):
+        dumps(complex(1, NAN), backend="json", cls=ComplexEncoder, non_finite="error")
+    assert dumps(1 + 2j, backend="json", cls=ComplexEncoder, default=str) == '"(1+2j)"'
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("policy", ["null", "error"])
+def test_custom_object_cycles(backend, policy):
+    class Node:
+        def to_dict(self):
+            return {"self": self}
+
+    with pytest.raises(JSONEncodeError):
+        dumps(Node(), backend=backend, non_finite=policy)
+
+
+def test_native_orjson_options_and_types_preserved():
+    import orjson
+
+    @dataclass
+    class Payload:
+        value: float
+
+    assert dumps(
+        Payload(1.5), backend="orjson", non_finite="error"
+    ) == '{"value":1.5}'
+    with pytest.raises(JSONEncodeError, match=r"\$\.value"):
+        dumps(Payload(NAN), backend="orjson", non_finite="error")
+    assert dumps(
+        Payload(NAN), backend="orjson", non_finite="error",
+        option=orjson.OPT_PASSTHROUGH_DATACLASS, default=lambda _: "custom",
+    ) == '"custom"'
+    assert dumps(
+        {"when": datetime(2026, 1, 1)}, backend="orjson",
+        option=orjson.OPT_NAIVE_UTC, non_finite="error",
+    ) == '{"when":"2026-01-01T00:00:00+00:00"}'
+
+
+def test_native_numpy_policy():
+    np = pytest.importorskip("numpy")
+    import orjson
+
+    data = np.array([0.1, 0.2], dtype=np.float32)
+    expected = orjson.dumps(data, option=orjson.OPT_SERIALIZE_NUMPY)
+    assert dumps(data, ensure_str=False, non_finite="error") == expected
+    with pytest.raises(JSONEncodeError, match=r"\$\[0\]\[1\]"):
+        dumps(np.array([[1.0, NAN]], dtype=np.float32), non_finite="error")
+
+
+def test_serializer_compatibility_and_reentrant_default():
+    serializer = UniversalSerializer(default=lambda _: "constructor")
+    assert serializer.dumps(object(), default=lambda _: serializer.dumps(object())) == '"\\"constructor\\""'
+    assert serializer.dumps(object()) == '"constructor"'
+    assert math.isnan(stdlib_json.loads(serializer.dumps(NAN, allow_nan=True)))
+    assert math.isnan(stdlib_json.loads(safe_json_dumps(NAN, allow_nan=True)))
+    with pytest.raises(JSONEncodeError):
+        safe_json_dumps(NAN, allow_nan=False)
+    buffer = io.StringIO()
+    serializer.dump(NAN, buffer, allow_nan=True)
+    assert buffer.getvalue() == "NaN"
+
+
+def test_decoder_policy_is_not_changed():
+    assert math.isnan(stdlib_json.loads("NaN"))
+    from cells.json import JSONDecodeError, loads
+    assert math.isnan(loads("NaN", backend="json"))
+    with pytest.raises(JSONDecodeError):
+        loads("NaN", backend="orjson")

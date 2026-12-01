@@ -271,7 +271,6 @@ def _convert_tree(
             # @AI: Check key collisions before inserting into the converted mapping.
             # A non-finite key is the JSON string "null", never the JSON value null.
             converted = {}
-            normalized_null_key = False
             null_key_present = False
             changed = False
             for key, value in obj.items():
@@ -289,10 +288,9 @@ def _convert_tree(
                 # Detect collisions in the JSON key namespace, not just Python equality.
                 is_null_key = new_key is None or isinstance(new_key, str) and new_key == "null"
                 if policy == "null" and is_null_key:
-                    if null_key_present and (normalized_null_key or non_finite_key):
-                        raise JSONEncodeError(key, f"non-finite dict key collision at {_path}")
+                    if null_key_present:
+                        raise JSONEncodeError(key, f"non-finite/null dict key collision at {_path}")
                     null_key_present = True
-                    normalized_null_key |= non_finite_key
                 child = convert(value, path)
                 converted[new_key] = child
                 changed |= new_key is not key or child is not value

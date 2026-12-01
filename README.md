@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` is a required package dependency. NumPy and pandas support is enabled when those packages are installed separately.
 
-Use **Python 3.14** for the current source tree: it uses exception syntax introduced in Python 3.14. Package metadata currently declares `Python >=3.9`; that declaration does not reflect the syntax requirement of the current source. The CI test job is configured for Python 3.14 on Linux and Windows.
+Requires **Python 3.14 or newer**. CI validates the installed wheel on Python 3.14 on Linux and Windows.
 
 ## Quick start
 
@@ -89,9 +89,9 @@ Unsupported options do not trigger an automatic backend switch. Select `backend=
 | `separators=(",", ":")` | Supported; other explicit separators require `backend="json"` |
 | `skipkeys=True` | Filters unsupported dictionary keys before encoding |
 | `check_circular=False` | Accepted; does not guarantee standard-library circular-reference semantics |
-| `non_finite="null"` (default) | Supported; non-finite floats (values and float keys, including ones produced by type conversion) encode as `null` on both backends |
+| `non_finite="null"` (default) | Non-finite values become `null`; non-finite float keys become the string `"null"`. Ambiguous normalized keys raise `JSONEncodeError` |
 | `non_finite="error"` | Supported; raises `JSONEncodeError` naming the path of the first non-finite float |
-| `allow_nan` | Removed in 0.4.0; use `non_finite` |
+| `allow_nan` | Compatibility parameter; `False` selects error, `True` uses native backend behavior. Explicit `non_finite` takes precedence. |
 | Custom encoder/decoder `cls` | Requires `backend="json"` |
 | `object_hook`, `object_pairs_hook`, `parse_float`, `parse_int`, `parse_constant` | Require `backend="json"` |
 
@@ -107,7 +107,7 @@ data = loads('{"amount": 19.95}', parse_float=Decimal, backend="json")
 assert data["amount"] == Decimal("19.95")
 ```
 
-Backend-native behavior can also differ for non-finite numbers, integer ranges, and dictionary keys. Choose the backend explicitly when these details matter to your data contract.
+The non-finite policy applies to encoding only. `allow_nan=True` preserves stdlib NaN/Infinity tokens with `backend="json"`; orjson still emits null. Decoding retains native backend behavior. The caller's explicit `default` and a custom stdlib encoder's `default()` control unsupported-type conversion. Recursive helpers retain stringified keys and circular markers; non-finite float keys are checked before stringification. Backend-native integer ranges and other dictionary-key behavior can still differ.
 
 ## Supported type conversions
 

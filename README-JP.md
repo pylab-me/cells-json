@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` は必須の依存パッケージです。NumPy と pandas は個別にインストールすると、対応する型変換が有効になります。
 
-現在のソースには **Python 3.14** を使用してください。Python 3.14 で導入された例外構文を使用しています。パッケージメタデータには現在 `Python >=3.9` と記載されていますが、これは現在のソースの構文要件を反映していません。CI のテストジョブは、Linux と Windows 上の Python 3.14 で実行する設定です。
+**Python 3.14 以降**が必要です。CI は Linux と Windows の Python 3.14 でインストール済み Wheel を検証します。
 
 ## クイックスタート
 
@@ -89,11 +89,13 @@ payload = safe_json_dumps(
 | `separators=(",", ":")` | 対応。ほかの明示的な区切り文字には `backend="json"` が必要 |
 | `skipkeys=True` | エンコード前に未対応の辞書キーを除外 |
 | `check_circular=False` | 受け付けるが、標準ライブラリと同じ循環参照の動作は保証しない |
-| `non_finite="null"`（デフォルト） | 対応。非有限浮動小数点（値と float キー、型変換で生成されたものを含む）は両 backend で `null` にエンコード |
+| `non_finite="null"`（デフォルト） | 非有限値は `null`、非有限浮動小数点キーは文字列 `"null"` に変換。キーの衝突は `JSONEncodeError` |
 | `non_finite="error"` | 対応。最初の非有限浮動小数点のパスを示す `JSONEncodeError` を送出 |
-| `allow_nan` | 0.4.0 で削除。`non_finite` を使用 |
+| `allow_nan` | 互換パラメータ：`False` は `error`、`True` はネイティブ backend の動作。明示的な `non_finite` が優先 |
 | カスタムエンコーダー・デコーダーの `cls` | `backend="json"` が必要 |
 | `object_hook`、`object_pairs_hook`、`parse_float`、`parse_int`、`parse_constant` | `backend="json"` が必要 |
+
+非有限値ポリシーはエンコード専用です。`allow_nan=True` は `backend="json"` で NaN/Infinity を保持し、orjson は null を出力します。デコードはネイティブ backend の動作を維持します。明示的な `default` とカスタム Encoder の `default()` は型変換に優先されます。
 
 たとえば、解析時に十進数の値を保持する場合は、標準ライブラリのバックエンドを使用します。
 

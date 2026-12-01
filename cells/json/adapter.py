@@ -385,7 +385,7 @@ class JSONAdapter:
             result = orjson.dumps(obj, default=callback, option=effective_option, **kwargs)
         except orjson.JSONEncodeError:
             if failure is not None:
-                raise failure
+                raise failure from None
             raise
         if effective_option & orjson.OPT_NON_STR_KEYS:
             _check_null_key_collisions(result)

@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` 是必需依赖。NumPy 和 pandas 需要单独安装，安装后启用对应的类型支持。
 
-当前源码请使用 **Python 3.14**：代码使用了 Python 3.14 引入的异常语法。包元数据目前声明 `Python >=3.9`，但该声明未反映当前源码的语法要求。CI 测试任务配置为在 Linux 和 Windows 上使用 Python 3.14。
+需要 **Python 3.14 或更高版本**。CI 在 Linux 和 Windows 的 Python 3.14 上验证已安装的 Wheel。
 
 ## 快速开始
 
@@ -89,11 +89,13 @@ payload = safe_json_dumps(
 | `separators=(",", ":")` | 支持；其他显式分隔符需要 `backend="json"` |
 | `skipkeys=True` | 编码前过滤不支持的字典键 |
 | `check_circular=False` | 接受该参数，但不保证与标准库的循环引用语义一致 |
-| `non_finite="null"`（默认） | 支持；非有限浮点（值与 float 键，含类型转换产生的值）在两个 backend 上都编码为 `null` |
+| `non_finite="null"`（默认） | 非有限值编码为 `null`；非有限浮点键编码为字符串 `"null"`，键归一化冲突时抛 `JSONEncodeError` |
 | `non_finite="error"` | 支持；抛 `JSONEncodeError` 并指出首个非有限浮点的位置路径 |
-| `allow_nan` | 0.4.0 已移除；改用 `non_finite` |
+| `allow_nan` | 兼容参数：`False` 等价于 `error`，`True` 保留原生后端行为；显式 `non_finite` 优先 |
 | 自定义编码器或解码器 `cls` | 需要 `backend="json"` |
 | `object_hook`、`object_pairs_hook`、`parse_float`、`parse_int`、`parse_constant` | 需要 `backend="json"` |
+
+非有限值策略仅作用于编码。`allow_nan=True` 在 `backend="json"` 保留原生 NaN/Infinity 标记，orjson 仍编码为 null。解码沿用后端原生语义。显式 `default` 和自定义标准库 Encoder 的 `default()` 保持类型转换优先级。
 
 例如，解析时需要保留十进制数，可使用标准库后端：
 
