@@ -106,21 +106,36 @@ def _filter_unsupported_keys(obj: Any, seen: set[int] | None = None) -> Any:
 
 def _check_null_key_collisions(result: bytes) -> None:
     """Detect duplicate normalized null keys within each object. / 检测每个对象内部归一化后的 null 键冲突。"""
-    # @AI: Keep orjson's native path; only parse if at least two null keys
-    # might collide. Ordinary values containing null do not trigger parsing.
-    # 保留 orjson 原生路径，仅在可能存在重复 null 键时重新解析；普通 null 值不触发解析。
-    # @AI: A key must end at or before the final quote. Exclude numeric/null
-    # tails using a single-byte search before looking for duplicate key tokens.
-    # 对象键必须在最后一个引号处或之前结束；先排除纯数值/null 尾部，再查找重复键。
     end = result.rfind(b'"') + 2
-    first = result.find(b'"null":', 0, end)
-    if first < 0 or result.find(b'"null":', first + 7, end) < 0:
+    # @AI: A shorter necessary suffix is cheaper to search on long UTF-8
+    # strings. Start the exact search at its earliest possible opening quote.
+    suffix = result.find(b'null"', 0, end)
+    if suffix < 0:
+        return
+    first = result.find(b'"null":', max(0, suffix - 1), end)
+    if first < 0:
+        return
+    position = result.find(b'"null":', first + 7, end)
+    while position >= 0:
+        previous = position - 1
+        while previous >= 0 and result[previous] in b" \n\r\t":
+            previous -= 1
+        # A first member cannot duplicate an earlier key in its object.
+        # If we cannot prove this for every subsequent hit, keep the parser.
+        if previous < 0 or result[previous] != 123:  # ord("{")
+            break
+        position = result.find(b'"null":', position + 7, end)
+    else:
         return
 
-    def check_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        if sum(key == "null" for key, _ in pairs) > 1:
-            raise JSONEncodeError(message='non-finite/null dict key collision: "null"')
-        return dict(pairs)
+    def check_pairs(pairs: list[tuple[str, Any]]) -> None:
+        found = False
+        for key, _ in pairs:
+            if key == "null":
+                if found:
+                    raise JSONEncodeError(message='non-finite/null dict key collision: "null"')
+                found = True
+        # The decoded object is unused; do not rebuild a dictionary.
 
     json.loads(result, object_pairs_hook=check_pairs)
 
