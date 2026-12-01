@@ -11,7 +11,7 @@ permissions:
 jobs:
   benchmark:
     name: 'BENCH: stdlib fallback'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux]
     env:
       PYTHONUTF8: '1'
     steps:
