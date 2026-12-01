@@ -79,13 +79,13 @@ The adapter resembles standard-library `json`, but does not promise identical be
 - `backend="orjson"` requires `orjson`; constructing the adapter without it raises `RuntimeError`.
 - `backend="json"` explicitly selects standard-library encoding and decoding while retaining the library's extended type callback.
 
-Unsupported options do not trigger an automatic backend switch. Select `backend="json"` when standard-library parameter semantics are required.
+Automatic backend switching is limited to the documented `allow_nan=True` policy and non-native indentation with `backend="auto"`. Other unsupported options require `backend="json"`. On an orjson-selected adapter, the stdlib fallback preserves `ensure_str=False` and rejects nonzero orjson `option` flags before encoding.
 
 | Option | Active `orjson` backend |
 | --- | --- |
 | `ensure_ascii=True` | Supported by escaping non-ASCII characters after encoding; this is the default |
 | `sort_keys=True` | Supported |
-| `indent=2` | Supported; other non-`None` indentation values require `backend="json"` |
+| `indent` | `None` and `2` use orjson; other values use stdlib in `auto` mode. Explicit `backend="orjson"` rejects unsupported indentation unless the `allow_nan=True` fallback applies. |
 | `separators=(",", ":")` | Supported; other explicit separators require `backend="json"` |
 | `skipkeys=True` | Filters unsupported dictionary keys before encoding |
 | `check_circular=False` | Accepted; does not guarantee standard-library circular-reference semantics |

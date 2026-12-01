@@ -79,13 +79,13 @@ payload = safe_json_dumps(
 - `backend="orjson"` 要求已安装 `orjson`；缺少依赖时，构造适配器会抛出 `RuntimeError`。
 - `backend="json"` 显式选择标准库编码和解码，同时保留本库的扩展类型回调。
 
-不支持的参数不会触发自动切换后端。需要标准库参数语义时，请指定 `backend="json"`。
+仅已说明的 `allow_nan=True` 策略和 `backend="auto"` 下非原生缩进触发自动回退。其他不支持的参数需要 `backend="json"`。orjson 可用且选用 orjson 的适配器回退时仍保留 `ensure_str=False` 的 bytes 输出，并在编码前拒绝非零 orjson `option`。
 
 | 参数 | 使用 `orjson` 后端时的行为 |
 | --- | --- |
 | `ensure_ascii=True` | 支持，编码后转义非 ASCII 字符；这是默认值 |
 | `sort_keys=True` | 支持 |
-| `indent=2` | 支持；其他非 `None` 缩进值需要 `backend="json"` |
+| `indent` | `None` 和 `2` 使用 orjson；`auto` 下其他缩进值使用标准库。显式 `backend="orjson"` 拒绝不支持的缩进，除非适用 `allow_nan=True` 回退。 |
 | `separators=(",", ":")` | 支持；其他显式分隔符需要 `backend="json"` |
 | `skipkeys=True` | 编码前过滤不支持的字典键 |
 | `check_circular=False` | 接受该参数，但不保证与标准库的循环引用语义一致 |

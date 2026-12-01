@@ -390,10 +390,14 @@ class JSONAdapter:
             use_orjson = HAS_ORJSON and self._backend != "json"
             # Select the compatible encoder before any object is visited.
             # 编码前一次性选择兼容后端；不遍历对象，也不重试回调。
-            stdlib_fallback = use_orjson and policy == "native"
+            stdlib_fallback = use_orjson and (
+                policy == "native"
+                or (indent is not None and indent != 2 and self._backend == "auto")
+            )
             if stdlib_fallback and option:
+                reason = "allow_nan=True" if policy == "native" else "indent"
                 raise JSONEncodeError(
-                    message="allow_nan=True uses stdlib and cannot preserve orjson option flags"
+                    message=f"{reason} uses stdlib and cannot preserve orjson option flags"
                 )
             if use_orjson and not stdlib_fallback:
                 if (

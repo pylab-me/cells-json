@@ -653,3 +653,63 @@ def test_streaming_null_keeps_values_keys_and_callback_count():
     with pytest.raises(JSONEncodeError, match="collision"):
         serializer.dump({"values": [{None: 1, "null": 2}]}, stream)
     assert stream.getvalue() == ""
+
+
+@pytest.mark.parametrize("indent", [0, -1, 1, 4, "", "  ", "\t"])
+def test_auto_indent_routes_to_stdlib_once(indent, monkeypatch):
+    """Non-native indentation selects stdlib before visiting any input."""
+    import orjson
+
+    def fail(*args, **kwargs):
+        raise AssertionError("orjson encoder was invoked")
+
+    monkeypatch.setattr(orjson, "dumps", fail)
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {"v": NAN, "text": "中文🌏"}
+
+    obj = {"custom": marker}
+    expected = stdlib_json.dumps(
+        {"custom": {"v": None, "text": "中文🌏"}}, indent=indent, ensure_ascii=False
+    )
+    options = {"indent": indent, "ensure_ascii": False, "default": convert}
+    assert dumps(obj, **options) == expected
+    assert dumps(obj, ensure_str=False, **options) == expected.encode("utf-8")
+    for stream in (io.StringIO(), io.BytesIO()):
+        dump(obj, stream, **options)
+        assert stream.getvalue() in (expected, expected.encode("utf-8"))
+    assert calls == [marker] * 4
+    with pytest.raises(JSONEncodeError, match="option"):
+        dumps(obj, option=orjson.OPT_NAIVE_UTC, **options)
+    with pytest.raises(JSONEncodeError, match="indent"):
+        dumps(obj, backend="orjson", **options)
+    assert calls == [marker] * 4
+
+
+def test_indent_two_remains_native(monkeypatch):
+    import orjson
+
+    native_dumps = orjson.dumps
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs["option"])
+        return native_dumps(*args, **kwargs)
+
+    monkeypatch.setattr(orjson, "dumps", record)
+    assert dumps({"a": 1}, indent=2) == '{\n  "a": 1\n}'
+    assert len(calls) == 1 and calls[0] & orjson.OPT_INDENT_2
+
+
+def test_auto_indent_preserves_non_finite_policy_and_separators():
+    assert stdlib_json.loads(dumps({"v": INF}, indent=4)) == {"v": None}
+    with pytest.raises(JSONEncodeError):
+        dumps({"v": INF}, indent=4, non_finite="error")
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps({NAN: 1, "null": 2}, indent=4)
+    with pytest.raises(JSONEncodeError, match="separators"):
+        dumps({"a": 1}, separators=(", ", ": "))
+    assert dumps({"a": 1}, separators=(",", ":")) == '{"a":1}'

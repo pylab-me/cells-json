@@ -79,13 +79,13 @@ payload = safe_json_dumps(
 - `backend="orjson"` には `orjson` が必要です。未インストールの場合、アダプターの作成時に `RuntimeError` が発生します。
 - `backend="json"` は標準ライブラリのエンコードとデコードを明示的に選択し、本ライブラリの拡張型コールバックも維持します。
 
-未対応のオプションによってバックエンドが自動的に切り替わることはありません。標準ライブラリのパラメーター動作が必要な場合は、`backend="json"` を指定してください。
+自動切り替えは、明記された `allow_nan=True` ポリシーと `backend="auto"` での非ネイティブな字下げに限ります。他の未対応オプションには `backend="json"` を指定してください。orjson 選択時のフォールバックでは `ensure_str=False` の bytes 出力を維持し、非ゼロの orjson `option` をエンコード前に拒否します。
 
 | オプション | `orjson` バックエンド使用時 |
 | --- | --- |
 | `ensure_ascii=True` | 対応。エンコード後に非 ASCII 文字をエスケープ。デフォルト値 |
 | `sort_keys=True` | 対応 |
-| `indent=2` | 対応。`None` 以外のほかの字下げ指定には `backend="json"` が必要 |
+| `indent` | `None` と `2` は orjson を使用し、`auto` ではその他の字下げを標準ライブラリで処理します。明示的な `backend="orjson"` では `allow_nan=True` のフォールバックを除き、未対応の字下げを拒否します。 |
 | `separators=(",", ":")` | 対応。ほかの明示的な区切り文字には `backend="json"` が必要 |
 | `skipkeys=True` | エンコード前に未対応の辞書キーを除外 |
 | `check_circular=False` | 受け付けるが、標準ライブラリと同じ循環参照の動作は保証しない |
