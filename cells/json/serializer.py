@@ -652,6 +652,44 @@ def _native_null_dumps(obj: Any, encoder: json.JSONEncoder) -> str:
     return _normalize_encoded_null(encoder.encode(obj), obj, encoder.skipkeys)
 
 
+def _native_strict_dumps(obj: Any, encoder: json.JSONEncoder) -> str:
+    """Native float validation; replay only recorded callback results on failure.
+    原生浮点校验；仅在失败时复用已记录的回调结果定位，不重复调用用户回调。
+    """
+    default = encoder.default
+    converted = []
+
+    def callback(value):
+        result = default(value)
+        converted.append((value, result))
+        return result
+
+    encoder.default = callback
+    encoder.allow_nan = False
+    try:
+        return encoder.encode(obj)
+    except ValueError as exc:
+        if not str(exc).startswith("Out of range float values are not JSON compliant"):
+            raise
+        results = iter(converted)
+
+        def replay(value):
+            original, result = next(results, (None, None))
+            if original is not value:
+                raise LookupError("callback traversal changed")
+            return result
+
+        # The native error is authoritative. Never retry the user callback.
+        # 原生异常为准；不重新执行用户回调。
+        try:
+            _convert_strict(obj, replay, set(), encoder.skipkeys)
+        except JSONEncodeError:
+            raise
+        except (LookupError, TypeError, ValueError, RecursionError):
+            pass
+        raise
+
+
 # Standard-library encoding boundary / 标准库编码边界
 
 def _prepare_stdlib_encoding(
@@ -688,8 +726,9 @@ def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
     try:
         separators = kwargs.get("separators")
         indent = kwargs.get("indent")
+        policy = kwargs["policy"]
         if (
-            kwargs["policy"] == "null"
+            policy in ("null", "error")
             and not kwargs.get("recursive")
             and not kwargs.get("fail_on_circular")
             and kwargs.get("check_circular", True)
@@ -699,7 +738,11 @@ def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
             and (not isinstance(indent, str) or not indent.strip())
         ):
             encoder, _ = _prepare_stdlib_encoding(obj, **{**kwargs, "policy": "native"})
-            return _native_null_dumps(obj, encoder)
+            if policy == "null":
+                return _native_null_dumps(obj, encoder)
+            result = _native_strict_dumps(obj, encoder)
+            _check_text_null_keys(result)
+            return result
         encoder, converted = _prepare_stdlib_encoding(obj, **kwargs)
         result = encoder.encode(converted)
         if (
