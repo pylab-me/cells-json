@@ -1,0 +1,303 @@
+name: Delivery
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (optional; defaults to the selected ref)'
+        type: string
+      publish_pypi:
+        description: 'Publish to PyPI'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delivery-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONIOENCODING: 'utf-8'
+  PYTHONUTF8: '1'
+
+jobs:
+  build:
+    name: 'CI: BUILD'
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.version.outputs.source }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      reused: ${{ steps.artifact.outputs.reused }}
+      changed: ${{ steps.version.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: setup.py
+      - run: python -m pip install packaging build twine pytest
+      - name: Resolve version and source
+        id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
+        shell: bash
+        run: |
+          normalize() { python -c 'import sys; from packaging.version import Version; print(Version(sys.argv[1]))' "$1"; }
+          read_version() { python -c "import runpy; print(runpy.run_path('cells/json/version.py')['__VERSION__'])"; }
+          version=$(normalize "$(read_version)")
+          tag=rolling
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            version=$(normalize "$tag")
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            version=$(normalize "${REQUESTED:-$version}")
+            if [[ "$tag" == rolling ]] || [[ "$(normalize "$tag")" != "$version" ]]; then
+              tag="v$version"
+            fi
+          fi
+          mkdir -p delivery/dist
+          : > delivery/version.patch
+          if [[ "$tag" != rolling ]]; then
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              git checkout --detach "refs/tags/$tag"
+            fi
+            sed -i "s/^__VERSION__ = .*/__VERSION__ = \"$version\"/" cells/json/version.py
+            if [[ "$GITHUB_REF_TYPE" == branch ]] && ! git show-ref --verify --quiet "refs/tags/$tag"; then
+              git diff -- cells/json/version.py > delivery/version.patch
+            fi
+          fi
+          [[ "$(normalize "$(read_version)")" == "$version" ]]
+          echo "source=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "changed=$([[ -s delivery/version.patch ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$(python -c 'import sys; from packaging.version import Version; print(str(sys.argv[1] == "rolling" or Version(sys.argv[2]).is_prerelease).lower())' "$tag" "$version")" >> "$GITHUB_OUTPUT"
+      - name: Reuse released distributions
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          if [[ "$TAG" != rolling ]] && git show-ref --verify --quiet "refs/tags/$TAG" && gh release view "$TAG" --json isDraft,assets > release.json; then
+            if jq -e '(.isDraft | not) and (.assets | any(.name | endswith(".whl")))' release.json > /dev/null; then
+              gh release download "$TAG" --pattern '*.whl' --dir delivery/dist
+              if jq -e '.assets | any(.name | endswith(".tar.gz"))' release.json > /dev/null; then
+                gh release download "$TAG" --pattern '*.tar.gz' --dir delivery/dist
+              fi
+              echo 'reused=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Build wheel and sdist once
+        if: steps.artifact.outputs.reused != 'true'
+        run: python -m build --outdir delivery/dist
+      - name: Verify and test installed wheel on Linux
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python -m twine check delivery/dist/*
+          python -m pip install delivery/dist/*.whl
+          cp tests/test_serializer.py "$RUNNER_TEMP/test_serializer.py"
+          cd "$RUNNER_TEMP"
+          python -I - <<'PY'
+          import os
+          from importlib.metadata import version
+          from packaging.version import Version
+          from cells import json
+
+          expected = Version(os.environ["VERSION"])
+          assert Version(version("cells-json")) == Version(json.__VERSION__) == expected
+          assert json.loads(json.dumps({"ok": True})) == {"ok": True}
+          PY
+          python -m pytest test_serializer.py -v
+      - name: Benchmark versioned build
+        if: steps.version.outputs.tag != 'rolling' && steps.artifact.outputs.reused != 'true'
+        run: |
+          cp tests/test_performance.py "$RUNNER_TEMP/test_performance.py"
+          cd "$RUNNER_TEMP"
+          python test_performance.py --markdown "$GITHUB_WORKSPACE/delivery/benchmark.md"
+          cat "$GITHUB_WORKSPACE/delivery/benchmark.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cells-json-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    name: 'CI: TEST (Windows)'
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v8
+        with:
+          name: cells-json-delivery
+          path: delivery
+      - name: Verify and test installed wheel
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python -m pip install pytest packaging delivery/dist/*.whl
+          cp tests/test_serializer.py "$RUNNER_TEMP/test_serializer.py"
+          cd "$RUNNER_TEMP"
+          python -I - <<'PY'
+          import os
+          from importlib.metadata import version
+          from packaging.version import Version
+          from cells import json
+
+          assert Version(version("cells-json")) == Version(json.__VERSION__) == Version(os.environ["VERSION"])
+          PY
+          python -m pytest test_serializer.py -v
+
+  github:
+    name: 'REL: github'
+    needs: [build, windows]
+    if: github.event_name != 'pull_request' && needs.build.outputs.reused != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.source }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: cells-json-delivery
+          path: ${{ runner.temp }}/delivery
+      - name: Commit version and tag
+        id: tag
+        shell: bash
+        run: |
+          patch="$RUNNER_TEMP/delivery/version.patch"
+          if [[ -s "$patch" ]]; then
+            git apply "$patch"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add cells/json/version.py
+            git commit -m "chore: release $TAG"
+          fi
+          source=$(git rev-parse HEAD)
+          if [[ "$TAG" == rolling ]]; then
+            [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$source" ]] || exit 0
+            git tag --force rolling "$source"
+            git push --force origin refs/tags/rolling
+          else
+            if git show-ref --verify --quiet "refs/tags/$TAG"; then
+              [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$source" ]]
+            else
+              git tag "$TAG" "$source"
+            fi
+            if [[ -s "$patch" ]]; then
+              git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/$TAG"
+            else
+              git push origin "refs/tags/$TAG"
+            fi
+          fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+      - name: Prepare release assets and notes
+        if: steps.tag.outputs.source != ''
+        env:
+          SOURCE: ${{ steps.tag.outputs.source }}
+          VERSION: ${{ needs.build.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          cd "$RUNNER_TEMP/delivery"
+          zip -j all-builds.zip dist/*.whl
+          printf 'cells-json %s built from %s.\n\n[Workflow run](%s)\n\n' "$VERSION" "$SOURCE" "$RUN_URL" > release-notes.md
+          if [[ -f benchmark.md ]]; then cat benchmark.md >> release-notes.md; fi
+      - if: steps.tag.outputs.source != ''
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ steps.tag.outputs.source }}
+          body_path: ${{ runner.temp }}/delivery/release-notes.md
+          files: |
+            ${{ runner.temp }}/delivery/dist/*
+            ${{ runner.temp }}/delivery/all-builds.zip
+          fail_on_unmatched_files: true
+          overwrite_files: ${{ needs.build.outputs.tag == 'rolling' }}
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.build.outputs.prerelease != 'true' }}
+      - name: Attach benchmark
+        if: steps.tag.outputs.source != '' && needs.build.outputs.tag != 'rolling'
+        run: gh release upload "$TAG" "$RUNNER_TEMP/delivery/benchmark.md"
+      - if: needs.build.outputs.tag == 'rolling' && steps.tag.outputs.source != ''
+        run: |
+          gh release view rolling --json assets --jq '.assets[].name | select(endswith(".whl") or endswith(".tar.gz"))' > rolling-assets.txt
+          while IFS= read -r asset; do
+            if [ ! -f "$RUNNER_TEMP/delivery/dist/$asset" ]; then
+              gh release delete-asset rolling "$asset" --yes
+            fi
+          done < rolling-assets.txt
+
+  pypi:
+    name: 'REL: PYPI'
+    needs: [build, windows, github]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_pypi &&
+      needs.build.result == 'success' && needs.windows.result == 'success' &&
+      (needs.build.outputs.changed != 'true' || needs.github.result == 'success')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cells-json-delivery
+          path: delivery
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ vars.PYPI_AUTH_MODE != 'oidc' && secrets.PYPI_API_TOKEN || '' }}
+          packages-dir: delivery/dist/
+
+  storage:
+    name: 'REL: S3/R2'
+    needs: [build, windows]
+    if: github.event_name != 'pull_request' && needs.build.outputs.tag != 'rolling'
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      S3_BUCKET: ${{ vars.S3_BUCKET || '' }}
+      S3_ENDPOINT: ${{ vars.S3_ENDPOINT || '' }}
+      S3_PREFIX: ${{ vars.S3_PREFIX || 'builds' }}
+      AWS_DEFAULT_REGION: ${{ vars.S3_REGION || 'auto' }}
+    steps:
+      - if: env.AWS_ACCESS_KEY_ID && env.S3_BUCKET
+        uses: actions/download-artifact@v8
+        with:
+          name: cells-json-delivery
+          path: delivery
+      - if: env.AWS_ACCESS_KEY_ID && env.S3_BUCKET
+        run: |
+          endpoint=()
+          if [[ -n "$S3_ENDPOINT" ]]; then endpoint=(--endpoint-url "$S3_ENDPOINT"); fi
+          aws s3 cp delivery/dist/ "s3://${S3_BUCKET%/}/${S3_PREFIX#/}/" \
+            --recursive --exclude "*" --include "*.whl" "${endpoint[@]}"
