@@ -342,3 +342,46 @@ def test_orjson_guard_indented_and_callback_collision():
     assert stdlib_json.loads(dumps(
         [{"null": 1}, {"null": 2}], backend="orjson", indent=2
     )) == [{"null": 1}, {"null": 2}]
+
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_mapping_copy_preserves_order_and_callback_count(backend):
+    """Keep insertion order and call default once. / 保持插入顺序，回调仅执行一次。"""
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return 2
+
+    payload = {"first": 1, "middle": marker, "last": 3}
+    encoded = dumps(payload, backend=backend, default=convert)
+    assert list(stdlib_json.loads(encoded).items()) == [
+        ("first", 1), ("middle", 2), ("last", 3),
+    ]
+    assert calls == [marker]
+    assert payload["middle"] is marker
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_collision_guard_numeric_tail_and_nested_keys(indent):
+    """A numeric tail must not hide a preceding collision. / 数值尾部不得掩盖前面的键冲突。"""
+    data = {"nested": {NAN: 1, "null": 2}, "tail": [NAN] * 2000}
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps(data, backend="orjson", indent=indent)
+    assert stdlib_json.loads(dumps(
+        {"null": 1, "tail": [NAN] * 10}, backend="orjson", indent=indent
+    )) == {"null": 1, "tail": [None] * 10}
+    assert stdlib_json.loads(dumps(
+        {"quoted": '"null":', "tail": [NAN]}, backend="orjson", indent=indent
+    )) == {"quoted": '"null":', "tail": [None]}
+
+
+def test_mapping_copy_preserves_skips_and_normalized_keys():
+    """Avoid changing order when a key is skipped or normalized. / 跳过或归一化键时保留顺序。"""
+    payload = {"first": Decimal("1.2"), object(): NAN, NAN: 2, "last": 3}
+    output = dumps(payload, backend="json", skipkeys=True)
+    assert list(stdlib_json.loads(output).items()) == [
+        ("first", 1.2), ("null", 2), ("last", 3),
+    ]
