@@ -340,12 +340,24 @@ def _normalize_null(obj: Any, default: Callable[[Any], Any] | None, seen: set[in
             return result if changed else obj
 
         if isinstance(obj, (list, tuple)):
-            result = [
-                item if type(item) in (str, int, bool) or item is None
-                else (item if math.isfinite(item) else None) if type(item) is float
-                else _normalize_null(item, default, seen, skipkeys)
-                for item in obj
-            ]
+            # Keep unchanged sequences, particularly before streaming.
+            # 未发生归一化的序列直接复用，避免流式写入前物化整个容器。
+            result = None
+            for index, item in enumerate(obj):
+                kind = type(item)
+                if kind is float:
+                    child = item if math.isfinite(item) else None
+                elif item is None or kind in (str, int, bool):
+                    child = item
+                else:
+                    child = _normalize_null(item, default, seen, skipkeys)
+                if result is None:
+                    if child is item:
+                        continue
+                    result = list(obj[:index])
+                result.append(child)
+            if result is None:
+                return obj
             return result if isinstance(obj, list) else tuple(result)
 
         return _normalize_null(default(obj), default, seen, skipkeys)
@@ -652,6 +664,44 @@ def _native_null_dumps(obj: Any, encoder: json.JSONEncoder) -> str:
     return _normalize_encoded_null(encoder.encode(obj), obj, encoder.skipkeys)
 
 
+def _native_strict_dumps(obj: Any, encoder: json.JSONEncoder) -> str:
+    """Native float validation; replay only recorded callback results on failure.
+    原生浮点校验；仅在失败时复用已记录的回调结果定位，不重复调用用户回调。
+    """
+    default = encoder.default
+    converted = []
+
+    def callback(value):
+        result = default(value)
+        converted.append((value, result))
+        return result
+
+    encoder.default = callback
+    encoder.allow_nan = False
+    try:
+        return encoder.encode(obj)
+    except ValueError as exc:
+        if not str(exc).startswith("Out of range float values are not JSON compliant"):
+            raise
+        results = iter(converted)
+
+        def replay(value):
+            original, result = next(results, (None, None))
+            if original is not value:
+                raise LookupError("callback traversal changed")
+            return result
+
+        # The native error is authoritative. Never retry the user callback.
+        # 原生异常为准；不重新执行用户回调。
+        try:
+            _convert_strict(obj, replay, set(), encoder.skipkeys)
+        except JSONEncodeError:
+            raise
+        except (LookupError, TypeError, ValueError, RecursionError):
+            pass
+        raise
+
+
 # Standard-library encoding boundary / 标准库编码边界
 
 def _prepare_stdlib_encoding(
@@ -688,8 +738,9 @@ def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
     try:
         separators = kwargs.get("separators")
         indent = kwargs.get("indent")
+        policy = kwargs["policy"]
         if (
-            kwargs["policy"] == "null"
+            policy in ("null", "error")
             and not kwargs.get("recursive")
             and not kwargs.get("fail_on_circular")
             and kwargs.get("check_circular", True)
@@ -699,7 +750,11 @@ def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
             and (not isinstance(indent, str) or not indent.strip())
         ):
             encoder, _ = _prepare_stdlib_encoding(obj, **{**kwargs, "policy": "native"})
-            return _native_null_dumps(obj, encoder)
+            if policy == "null":
+                return _native_null_dumps(obj, encoder)
+            result = _native_strict_dumps(obj, encoder)
+            _check_text_null_keys(result)
+            return result
         encoder, converted = _prepare_stdlib_encoding(obj, **kwargs)
         result = encoder.encode(converted)
         if (

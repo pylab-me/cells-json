@@ -519,3 +519,87 @@ def test_allow_nan_fallback_stdlib_options_and_explicit_policy():
     assert math.isnan(loads(encoded, backend="json"))
     with pytest.raises(JSONDecodeError):
         loads(encoded, backend="orjson")
+
+
+
+def test_stdlib_native_strict_callback_once_per_occurrence():
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {"v": 1.0 if len(calls) == 1 else NAN}
+
+    with pytest.raises(JSONEncodeError, match=r"\$\.second\.v"):
+        dumps({"first": marker, "second": marker}, backend="json",
+              non_finite="error", default=convert)
+    assert calls == [marker, marker]
+
+
+def test_stdlib_native_strict_only_visits_callback_on_demand():
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return 1.0
+
+    with pytest.raises(JSONEncodeError, match=r"\$\.bad\[1\]"):
+        dumps({"bad": [1.0, NAN], "later": marker}, backend="json",
+              non_finite="error", default=convert)
+    assert calls == []
+    assert dumps({"ok": marker}, backend="json", non_finite="error",
+                 default=convert) == '{"ok": 1.0}'
+    assert calls == [marker]
+
+
+def test_stdlib_native_strict_does_not_replay_failing_callback():
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        raise ValueError("Out of range float values are not JSON compliant: user error")
+
+    with pytest.raises(JSONEncodeError, match="user error"):
+        dumps(marker, backend="json", non_finite="error", default=convert)
+    assert calls == [marker]
+
+
+def test_stdlib_native_strict_keeps_collision_guard_and_skipkeys():
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps({None: 1, "null": 2}, backend="json", non_finite="error")
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return 2
+
+    assert dumps({marker: NAN, "ok": marker}, backend="json", skipkeys=True,
+                 non_finite="error", default=convert) == '{"ok": 2}'
+    assert calls == [marker]
+
+
+
+def test_streaming_null_keeps_values_keys_and_callback_count():
+    serializer = UniversalSerializer()
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {"v": NAN}
+
+    data = {"values": [1.0, 2.0, NAN, marker, (3.0, INF)], NAN: 4}
+    stream = io.StringIO()
+    serializer.dump(data, stream, default=convert)
+    assert stdlib_json.loads(stream.getvalue()) == {
+        "values": [1.0, 2.0, None, {"v": None}, [3.0, None]], "null": 4,
+    }
+    assert calls == [marker]
+    assert math.isnan(data["values"][2])
+    stream = io.StringIO()
+    with pytest.raises(JSONEncodeError, match="collision"):
+        serializer.dump({"values": [{None: 1, "null": 2}]}, stream)
+    assert stream.getvalue() == ""

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: 'BENCH: stdlib fallback'
+    name: 'BENCH: strict and streaming'
     runs-on: self-hosted
     env:
       PYTHONUTF8: '1'
@@ -25,17 +25,18 @@ jobs:
       - run: python -m pip install orjson==3.13.0 pytest numpy
       - name: Cross-path acceptance before benchmark
         run: python -m pytest tests -q
-      - name: Compare native backends and allow_nan fallback
+      - name: Measure independent strict and streaming changes
         shell: bash
         run: |
           script="$GITHUB_WORKSPACE/tests/benchmark_native.py"
           report="$GITHUB_WORKSPACE/benchmark-native.md"
-          printf '# Native backend overhead and allow_nan fallback\n' > "$report"
-          for spec in 'control:89021a91258bc6e881b0d979f8bea2a50cf96214' 'candidate:6b883a287eda22ec926829dc3b49110c2f00a0e6'; do
+          printf '# Native backend overhead: strict and streaming\n' > "$report"
+          for spec in 'control:6b883a287eda22ec926829dc3b49110c2f00a0e6' 'strict:136492e42ef5b14a13250ce505658ff438d0aafc' 'streaming:f4100902f430d2f3199e2d0140ede6cbbf824783'; do
             label=${spec%%:*}
             ref=${spec#*:}
             source="$RUNNER_TEMP/$label"
             git worktree add --detach "$source" "$ref"
+            (cd "$source" && PYTHONPATH="$source" python -m pytest tests -q)
             (cd "$source" && PYTHONPATH="$source" python "$script" --label "$label ($(git rev-parse HEAD))") | tee -a "$report"
           done
           cat "$report" >> "$GITHUB_STEP_SUMMARY"

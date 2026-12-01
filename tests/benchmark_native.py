@@ -129,14 +129,11 @@ def report(label):
         row("json", "stream_large", policy, native, wrapper, 10)
 
     print("\n### allow_nan=True — stdlib native semantics")
-    print("Prior explicit stdlib is the comparable control; prior orjson rejection is not a timing baseline.")
+    print("All three revisions support entry-level stdlib routing; native stdlib is the comparator.")
     print("| Backend | Workload | Policy | Native ops/s | Wrapper ops/s | Wrapper/native | Native KiB | Wrapper KiB |")
     print("|---|---|---|---:|---:|---:|---:|---:|")
     for name, (payload, callback) in data.items():
         for backend in ("json", "orjson", "auto"):
-            # Earlier control did not support fallback. Never time an error as successful encoding.
-            if label.startswith("control") and backend != "json":
-                continue
             for as_bytes in ((False, True) if backend == "orjson" else (False,)):
                 opts = dict(backend=backend, allow_nan=True, ensure_ascii=False,
                             separators=(",", ":"), ensure_str=not as_bytes)
