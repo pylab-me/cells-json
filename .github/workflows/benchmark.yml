@@ -31,12 +31,16 @@ jobs:
           script="$GITHUB_WORKSPACE/tests/benchmark_product.py"
           report="$GITHUB_WORKSPACE/benchmark-product.md"
           printf '# Default user API: stdlib, orjson, v0.3.3 and current\n' > "$report"
+          source=""
+          trap 'if [[ -n "$source" ]]; then git worktree remove --force "$source" || true; fi' EXIT
           for spec in 'historical:v0.3.3' 'candidate:f4100902f430d2f3199e2d0140ede6cbbf824783'; do
             label=${spec%%:*}
             ref=${spec#*:}
-            source="$RUNNER_TEMP/$label"
+            source=$(mktemp -d "$RUNNER_TEMP/cells-json-bench-$label.XXXXXX")
             git worktree add --detach "$source" "$ref"
             (cd "$source" && PYTHONPATH="$source" python "$script" --label "$label ($(git rev-parse HEAD))") | tee -a "$report"
+            git worktree remove --force "$source"
+            source=""
           done
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
