@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install orjson pytest numpy
-      - name: Verify experimental source
+      - name: Verify independent paths
         run: python -m pytest tests -q
       - name: Compare baseline and candidate
         shell: bash
@@ -41,16 +41,24 @@ jobs:
           python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/baseline" --candidate "$GITHUB_WORKSPACE"
           cat benchmark-non-finite.md >> "$GITHUB_STEP_SUMMARY"
           git worktree add --detach "$RUNNER_TEMP/pre-fix" 3578509454043c4dafb4e6618298f5b49b073ffc
+          git worktree add --detach "$RUNNER_TEMP/control" 4f8c96dac85fcca4852f86dcd4ab2507ff454dfa
+          git worktree add --detach "$RUNNER_TEMP/split" 320a234b46a380ec56a500590a2d1fc1e13ace6a
+          (cd "$RUNNER_TEMP/split" && python -m pytest tests -q)
+          python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/control" --candidate "$RUNNER_TEMP/split" --report benchmark-split.md
+          cat benchmark-split.md >> "$GITHUB_STEP_SUMMARY"
           python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/pre-fix" --candidate "$GITHUB_WORKSPACE" --report benchmark-pre-fix.md
           cat benchmark-pre-fix.md >> "$GITHUB_STEP_SUMMARY"
-          git worktree add --detach "$RUNNER_TEMP/control" 4f8c96dac85fcca4852f86dcd4ab2507ff454dfa
           python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/control" --candidate "$GITHUB_WORKSPACE" --report benchmark-control.md
           cat benchmark-control.md >> "$GITHUB_STEP_SUMMARY"
+          python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/split" --candidate "$GITHUB_WORKSPACE" --report benchmark-optimized.md
+          cat benchmark-optimized.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: benchmark-non-finite
           path: |
             benchmark-non-finite.md
+            benchmark-split.md
             benchmark-pre-fix.md
             benchmark-control.md
+            benchmark-optimized.md
           if-no-files-found: error

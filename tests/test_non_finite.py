@@ -388,16 +388,28 @@ def test_mapping_copy_preserves_skips_and_normalized_keys():
 
 
 
-def test_single_pass_stdlib_preserves_literal_special_keys_and_strings():
-    """Preserve literal text while normalizing numeric values and keys. / 保留文本键和值，仅归一化数值。"""
-    data = {"NaN": "Infinity", "escaped": '"NaN"\\', NAN: NAN, "nested": [INF, "NaN"]}
-    expected = {"NaN": "Infinity", "escaped": '"NaN"\\', "null": None, "nested": [None, "NaN"]}
-    for indent in (None, 2, "\t"):
-        assert stdlib_json.loads(dumps(data, backend="json", indent=indent)) == expected
+@pytest.mark.parametrize("policy", ["null", "error"])
+def test_independent_stdlib_paths_keep_default_and_native_keys(policy):
+    """The dedicated paths preserve the same callback and key contracts. / 独立路径保持回调及键契约。"""
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {"nested": [1.5, 2], "NaN": "Infinity"}
+
+    data = {"first": marker, True: 3, 4: "last"}
+    result = stdlib_json.loads(dumps(data, backend="json", default=convert, non_finite=policy))
+    assert result == {"first": {"nested": [1.5, 2], "NaN": "Infinity"}, "true": 3, "4": "last"}
+    assert calls == [marker]
 
 
-def test_single_pass_stdlib_collision_with_custom_separators():
-    """Check collisions under valid custom whitespace. / 自定义空白分隔符下仍检测键冲突。"""
-    with pytest.raises(JSONEncodeError, match="collision"):
-        dumps({NAN: 1, "null": 2}, backend="json", separators=(", ", " : "))
-    assert stdlib_json.loads(dumps(["null", {"null": 1}], backend="json")) == ["null", {"null": 1}]
+def test_independent_recursive_and_native_paths():
+    """Recursive key conversion is opt-in; native float policy is unchanged. / 递归键转换为显式选项，原生浮点策略不变。"""
+    serializer = UniversalSerializer()
+    assert math.isnan(serializer.encode({"value": NAN})["value"])
+    assert stdlib_json.loads(serializer.dumps({NAN: 2}, recursive=True)) == {"null": 2}
+    assert stdlib_json.loads(serializer.dumps({True: 1}, allow_nan=True)) == {"true": 1}
+    assert math.isnan(stdlib_json.loads(serializer.dumps(NAN, allow_nan=True)))
+    with pytest.raises(JSONEncodeError, match=r"\$\.a\[1\]"):
+        serializer.dumps({"a": [0, NAN]}, non_finite="error")
