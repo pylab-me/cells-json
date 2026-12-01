@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` 是必需依赖。NumPy 和 pandas 需要单独安装，安装后启用对应的类型支持。
 
-当前源码请使用 **Python 3.14**：代码使用了 Python 3.14 引入的异常语法。包元数据目前声明 `Python >=3.9`，但该声明未反映当前源码的语法要求。CI 测试任务配置为在 Linux 和 Windows 上使用 Python 3.14。
+需要 **Python 3.10 或更高版本**。CI 在 Linux（3.10 和 3.14）及 Windows（3.14）上验证已安装的 Wheel。
 
 ## 快速开始
 
@@ -79,19 +79,23 @@ payload = safe_json_dumps(
 - `backend="orjson"` 要求已安装 `orjson`；缺少依赖时，构造适配器会抛出 `RuntimeError`。
 - `backend="json"` 显式选择标准库编码和解码，同时保留本库的扩展类型回调。
 
-不支持的参数不会触发自动切换后端。需要标准库参数语义时，请指定 `backend="json"`。
+仅已说明的 `allow_nan=True` 策略和 `backend="auto"` 下非原生缩进触发自动回退。其他不支持的参数需要 `backend="json"`。orjson 可用且选用 orjson 的适配器回退时仍保留 `ensure_str=False` 的 bytes 输出，并在编码前拒绝非零 orjson `option`。
 
 | 参数 | 使用 `orjson` 后端时的行为 |
 | --- | --- |
 | `ensure_ascii=True` | 支持，编码后转义非 ASCII 字符；这是默认值 |
 | `sort_keys=True` | 支持 |
-| `indent=2` | 支持；其他非 `None` 缩进值需要 `backend="json"` |
+| `indent` | `None` 和 `2` 使用 orjson；`auto` 下其他缩进值使用标准库。显式 `backend="orjson"` 拒绝不支持的缩进，除非适用 `allow_nan=True` 回退。 |
 | `separators=(",", ":")` | 支持；其他显式分隔符需要 `backend="json"` |
 | `skipkeys=True` | 编码前过滤不支持的字典键 |
 | `check_circular=False` | 接受该参数，但不保证与标准库的循环引用语义一致 |
-| `allow_nan=False` | 需要 `backend="json"` |
+| `non_finite="null"`（默认） | 非有限值编码为 `null`；非有限浮点键编码为字符串 `"null"`，键归一化冲突时抛 `JSONEncodeError` |
+| `non_finite="error"` | 支持；抛 `JSONEncodeError` 并指出首个非有限浮点的位置路径 |
+| `allow_nan` | 兼容参数：`False` 等价于 `error`，`True` 在编码入口选择标准库（包括请求 orjson 时）；显式 `non_finite` 优先 |
 | 自定义编码器或解码器 `cls` | 需要 `backend="json"` |
 | `object_hook`、`object_pairs_hook`、`parse_float`、`parse_int`、`parse_constant` | 需要 `backend="json"` |
+
+非有限值策略仅作用于编码。`allow_nan=True` 在编码入口选择标准库，即使指定 `backend="orjson"` 或 `"auto"`；显式 `non_finite` 优先。非零 orjson `option` 无法等价保留，因此明确抛出 `JSONEncodeError`；标准库参数正常生效。选择 orjson 的适配器在 `ensure_str=False` 时仍返回 bytes。NaN/Infinity 请使用 `backend="json"` 解码，orjson 原生解码拒绝非标准标记。编码过程中不得修改输入对象树；异常键归一化依赖稳定的键来源。解码沿用后端原生语义。显式 `default` 和自定义标准库 Encoder 的 `default()` 保持类型转换优先级。
 
 例如，解析时需要保留十进制数，可使用标准库后端：
 
@@ -227,7 +231,7 @@ except JSONDecodeError as exc:
 
 ## 开发与性能评估
 
-在本地源码目录中，使用 Python 3.14：
+在本地源码目录中，使用受支持的 Python 版本：
 
 ```bash
 python -m pip install -e .

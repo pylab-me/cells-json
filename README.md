@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` is a required package dependency. NumPy and pandas support is enabled when those packages are installed separately.
 
-Use **Python 3.14** for the current source tree: it uses exception syntax introduced in Python 3.14. Package metadata currently declares `Python >=3.9`; that declaration does not reflect the syntax requirement of the current source. The CI test job is configured for Python 3.14 on Linux and Windows.
+Requires **Python 3.10 or newer**. CI validates the installed wheel on Linux (3.10 and 3.14) and Windows (3.14).
 
 ## Quick start
 
@@ -79,17 +79,19 @@ The adapter resembles standard-library `json`, but does not promise identical be
 - `backend="orjson"` requires `orjson`; constructing the adapter without it raises `RuntimeError`.
 - `backend="json"` explicitly selects standard-library encoding and decoding while retaining the library's extended type callback.
 
-Unsupported options do not trigger an automatic backend switch. Select `backend="json"` when standard-library parameter semantics are required.
+Automatic backend switching is limited to the documented `allow_nan=True` policy and non-native indentation with `backend="auto"`. Other unsupported options require `backend="json"`. On an orjson-selected adapter, the stdlib fallback preserves `ensure_str=False` and rejects nonzero orjson `option` flags before encoding.
 
 | Option | Active `orjson` backend |
 | --- | --- |
 | `ensure_ascii=True` | Supported by escaping non-ASCII characters after encoding; this is the default |
 | `sort_keys=True` | Supported |
-| `indent=2` | Supported; other non-`None` indentation values require `backend="json"` |
+| `indent` | `None` and `2` use orjson; other values use stdlib in `auto` mode. Explicit `backend="orjson"` rejects unsupported indentation unless the `allow_nan=True` fallback applies. |
 | `separators=(",", ":")` | Supported; other explicit separators require `backend="json"` |
 | `skipkeys=True` | Filters unsupported dictionary keys before encoding |
 | `check_circular=False` | Accepted; does not guarantee standard-library circular-reference semantics |
-| `allow_nan=False` | Requires `backend="json"` |
+| `non_finite="null"` (default) | Non-finite values become `null`; non-finite float keys become the string `"null"`. Ambiguous normalized keys raise `JSONEncodeError` |
+| `non_finite="error"` | Supported; raises `JSONEncodeError` naming the path of the first non-finite float |
+| `allow_nan` | Compatibility parameter; `False` selects error, `True` selects stdlib-native encoding, including when orjson is requested. Explicit `non_finite` takes precedence. |
 | Custom encoder/decoder `cls` | Requires `backend="json"` |
 | `object_hook`, `object_pairs_hook`, `parse_float`, `parse_int`, `parse_constant` | Require `backend="json"` |
 
@@ -105,7 +107,7 @@ data = loads('{"amount": 19.95}', parse_float=Decimal, backend="json")
 assert data["amount"] == Decimal("19.95")
 ```
 
-Backend-native behavior can also differ for non-finite numbers, integer ranges, and dictionary keys. Choose the backend explicitly when these details matter to your data contract.
+The non-finite policy applies to encoding only. `allow_nan=True` selects the stdlib encoder before encoding, even for `backend="orjson"` or `"auto"`. Explicit `non_finite` takes precedence. Nonzero orjson `option` flags cannot be preserved by the fallback and raise `JSONEncodeError`; other stdlib parameters are honored. An orjson-selected adapter preserves bytes when `ensure_str=False`. Decode NaN/Infinity using `backend="json"`; native orjson decoding rejects these non-standard tokens. Decoding retains native backend behavior. The caller's explicit `default` and a custom stdlib encoder's `default()` control unsupported-type conversion. Recursive helpers retain stringified keys and circular markers; non-finite float keys use the encoding policy before stringification. Do not mutate the input graph during encoding; exceptional key normalization needs stable key provenance. Backend-native integer ranges and other dictionary-key behavior can still differ.
 
 ## Supported type conversions
 
@@ -227,7 +229,7 @@ Unsupported encoding options on the active `orjson` path are reported as `JSONEn
 
 ## Development and performance
 
-From a local checkout, using Python 3.14:
+From a local checkout, using a supported Python version:
 
 ```bash
 python -m pip install -e .

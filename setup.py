@@ -44,6 +44,7 @@ except Exception:
 setup(
     name=DIST_NAME,
     version=version,
+    url="https://github.com/pylab-me/cells-json",
     license="MPL-2.0",
     author="HarmonSir",
     author_email="git@pylab.me",
@@ -53,6 +54,27 @@ setup(
     packages=find_namespace_packages(include=[f"{MODULE_ROOT}.json", f"{MODULE_ROOT}.json.*"]),
     include_package_data=True,
     zip_safe=False,
-    python_requires=">=3.9",
+    python_requires=">=3.10",
     install_requires=["orjson"],
+    classifiers=[
+        "Intended Audience :: Developers",
+        "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.14",
+        "Topic :: Software Development :: Libraries :: Python Modules",
+    ],
+    keywords=[
+        "json",
+        "serialization",
+        "orjson",
+        "deserialization",
+        "circular-references",
+        "custom-serialization",
+    ],
+    project_urls={
+        "Documentation": "https://github.com/pylab-me/cells-json#readme",
+        "Issues": "https://github.com/pylab-me/cells-json/issues",
+        "Source": "https://github.com/pylab-me/cells-json",
+        "Release Notes": "https://github.com/pylab-me/cells-json/releases",
+    },
 )
