@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from functools import lru_cache
@@ -37,30 +38,21 @@ _ORJSON_SAFE_LOADS_KWARGS = set()
 _JSON_BASIC_KEY_TYPES = (str, int, float, bool, type(None))
 
 
-def _escape_codepoint_for_json_ascii(character: str) -> str:
-    """Escape a code point, including supplementary Unicode characters. / 转义 Unicode 码点，包含补充平面字符。"""
-    codepoint = ord(character)
-    if codepoint <= 0xFFFF:
-        return f"\\u{codepoint:04x}"
+# @AI: Start at a non-ASCII code point and batch following ASCII characters
+# only while the native encoder would leave them unchanged.
+_NON_ASCII_RUN = re.compile(r'[^\x00-\x7f][^"\\\x00-\x1f\x7f]*')
 
-    codepoint -= 0x10000
-    high_surrogate = 0xD800 + (codepoint >> 10)
-    low_surrogate = 0xDC00 + (codepoint & 0x3FF)
-    return f"\\u{high_surrogate:04x}\\u{low_surrogate:04x}"
+
+def _escape_non_ascii_run(match: re.Match[str]) -> str:
+    """Escape a safe run with the native string encoder. / 使用原生字符串编码器批量转义安全区段。"""
+    return json.encoder.encode_basestring_ascii(match[0])[1:-1]
 
 
 def _ensure_ascii_json_text(json_text: str) -> str:
     """Escape non-ASCII JSON text without reparsing it. / 不重新解析 JSON，仅转义非 ASCII 字符。"""
     if json_text.isascii():
         return json_text
-
-    ascii_chunks: list[str] = []
-    for character in json_text:
-        if character.isascii():
-            ascii_chunks.append(character)
-            continue
-        ascii_chunks.append(_escape_codepoint_for_json_ascii(character))
-    return "".join(ascii_chunks)
+    return _NON_ASCII_RUN.sub(_escape_non_ascii_run, json_text)
 
 
 def _ensure_ascii_json_bytes(json_bytes: bytes) -> bytes:
@@ -106,21 +98,36 @@ def _filter_unsupported_keys(obj: Any, seen: set[int] | None = None) -> Any:
 
 def _check_null_key_collisions(result: bytes) -> None:
     """Detect duplicate normalized null keys within each object. / 检测每个对象内部归一化后的 null 键冲突。"""
-    # @AI: Keep orjson's native path; only parse if at least two null keys
-    # might collide. Ordinary values containing null do not trigger parsing.
-    # 保留 orjson 原生路径，仅在可能存在重复 null 键时重新解析；普通 null 值不触发解析。
-    # @AI: A key must end at or before the final quote. Exclude numeric/null
-    # tails using a single-byte search before looking for duplicate key tokens.
-    # 对象键必须在最后一个引号处或之前结束；先排除纯数值/null 尾部，再查找重复键。
     end = result.rfind(b'"') + 2
-    first = result.find(b'"null":', 0, end)
-    if first < 0 or result.find(b'"null":', first + 7, end) < 0:
+    # @AI: A shorter necessary suffix is cheaper to search on long UTF-8
+    # strings. Start the exact search at its earliest possible opening quote.
+    suffix = result.find(b'null"', 0, end)
+    if suffix < 0:
+        return
+    first = result.find(b'"null":', max(0, suffix - 1), end)
+    if first < 0:
+        return
+    position = result.find(b'"null":', first + 7, end)
+    while position >= 0:
+        previous = position - 1
+        while previous >= 0 and result[previous] in b" \n\r\t":
+            previous -= 1
+        # A first member cannot duplicate an earlier key in its object.
+        # If we cannot prove this for every subsequent hit, keep the parser.
+        if previous < 0 or result[previous] != 123:  # ord("{")
+            break
+        position = result.find(b'"null":', position + 7, end)
+    else:
         return
 
-    def check_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        if sum(key == "null" for key, _ in pairs) > 1:
-            raise JSONEncodeError(message='non-finite/null dict key collision: "null"')
-        return dict(pairs)
+    def check_pairs(pairs: list[tuple[str, Any]]) -> None:
+        found = False
+        for key, _ in pairs:
+            if key == "null":
+                if found:
+                    raise JSONEncodeError(message='non-finite/null dict key collision: "null"')
+                found = True
+        # The decoded object is unused; do not rebuild a dictionary.
 
     json.loads(result, object_pairs_hook=check_pairs)
 
@@ -366,7 +373,10 @@ class JSONAdapter:
         **kwargs: Any,
     ) -> Union[str, bytes]:
         """Encode with the selected backend and per-call numeric policy. / 使用所选后端及调用级数值策略编码。"""
-        policy = resolve_non_finite(non_finite, allow_nan, self._non_finite)
+        policy = (
+            self._non_finite if non_finite is None and allow_nan is None
+            else resolve_non_finite(non_finite, allow_nan, self._non_finite)
+        )
         ensure_str = self._ensure_str if self._ensure_str is not None else ensure_str
         try:
             use_orjson = HAS_ORJSON and self._backend != "json"
@@ -388,8 +398,9 @@ class JSONAdapter:
                     )
                     if effective_option & orjson.OPT_NON_STR_KEYS:
                         _check_null_key_collisions(result)
-                    if ensure_ascii:
-                        result = _ensure_ascii_json_bytes(result)
+                    if ensure_ascii and not result.isascii():
+                        text = _ensure_ascii_json_text(result.decode("utf-8"))
+                        return text if ensure_str else text.encode("ascii")
                     return result.decode("utf-8") if ensure_str else result
                 validated_option = _validate_orjson_dumps_parameters(
                     skipkeys=skipkeys,
@@ -408,8 +419,9 @@ class JSONAdapter:
                     policy=policy, skipkeys=skipkeys,
                     **kwargs,
                 )
-                if ensure_ascii:
-                    result = _ensure_ascii_json_bytes(result)
+                if ensure_ascii and not result.isascii():
+                    text = _ensure_ascii_json_text(result.decode("utf-8"))
+                    return text if ensure_str else text.encode("ascii")
             else:
                 result = _stdlib_dumps(
                     obj, policy=policy, fallback=self._serializer.default,
@@ -544,15 +556,20 @@ class JSONAdapter:
         """Decode with the selected backend and supported parsing options. / 使用所选后端及受支持的解析参数解码。"""
         try:
             if HAS_ORJSON and self._backend != "json":
-                _validate_orjson_loads_parameters(
-                    cls=cls,
-                    object_hook=object_hook,
-                    parse_float=parse_float,
-                    parse_int=parse_int,
-                    parse_constant=parse_constant,
-                    object_pairs_hook=object_pairs_hook,
-                    extra_kwargs=kwargs,
-                )
+                if (
+                    cls is not None or object_hook is not None or parse_float is not None
+                    or parse_int is not None or parse_constant is not None
+                    or object_pairs_hook is not None or kwargs
+                ):
+                    _validate_orjson_loads_parameters(
+                        cls=cls,
+                        object_hook=object_hook,
+                        parse_float=parse_float,
+                        parse_int=parse_int,
+                        parse_constant=parse_constant,
+                        object_pairs_hook=object_pairs_hook,
+                        extra_kwargs=kwargs,
+                    )
                 return orjson.loads(s)
             return json.loads(
                 s,
@@ -651,6 +668,14 @@ def dumps(
     **kwargs: Any,
 ) -> str | bytes:
     """Serialize an object with stdlib-style options. / 使用标准库风格参数序列化对象。"""
+    if (
+        backend == "auto" and use_builtin and not kwargs
+        and skipkeys is False and check_circular is True and cls is None
+        and indent is None and separators is None and default is None
+        and sort_keys is False and option is None
+        and non_finite is None and allow_nan is None
+    ):
+        return _DEFAULT_ADAPTER.dumps(obj, ensure_ascii=ensure_ascii, ensure_str=ensure_str)
     serializer_config = _extract_serializer_config(kwargs) if kwargs else None
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin, config=serializer_config)
     return adapter.dumps(
@@ -725,6 +750,12 @@ def loads(
     **kwargs: Any,
 ) -> Any:
     """Deserialize JSON text or bytes. / 反序列化 JSON 文本或字节。"""
+    if (
+        backend == "auto" and use_builtin and not kwargs and cls is None
+        and object_hook is None and parse_float is None and parse_int is None
+        and parse_constant is None and object_pairs_hook is None
+    ):
+        return _DEFAULT_ADAPTER.loads(s)
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin)
     return adapter.loads(
         s,
