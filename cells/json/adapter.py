@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from functools import lru_cache
@@ -37,30 +38,21 @@ _ORJSON_SAFE_LOADS_KWARGS = set()
 _JSON_BASIC_KEY_TYPES = (str, int, float, bool, type(None))
 
 
-def _escape_codepoint_for_json_ascii(character: str) -> str:
-    """Escape a code point, including supplementary Unicode characters. / 转义 Unicode 码点，包含补充平面字符。"""
-    codepoint = ord(character)
-    if codepoint <= 0xFFFF:
-        return f"\\u{codepoint:04x}"
+_NON_ASCII_RUN = re.compile(r"[^\x00-\x7f]+")
 
-    codepoint -= 0x10000
-    high_surrogate = 0xD800 + (codepoint >> 10)
-    low_surrogate = 0xDC00 + (codepoint & 0x3FF)
-    return f"\\u{high_surrogate:04x}\\u{low_surrogate:04x}"
+
+def _escape_non_ascii_run(match: re.Match[str]) -> str:
+    """Escape a non-ASCII run using the stdlib string encoder. / 使用标准库字符串编码器批量转义非 ASCII 区段。"""
+    # @AI: Only non-ASCII characters enter the encoder; removing its outer
+    # quotes cannot change existing JSON syntax or backslash escapes.
+    return json.encoder.encode_basestring_ascii(match[0])[1:-1]
 
 
 def _ensure_ascii_json_text(json_text: str) -> str:
     """Escape non-ASCII JSON text without reparsing it. / 不重新解析 JSON，仅转义非 ASCII 字符。"""
     if json_text.isascii():
         return json_text
-
-    ascii_chunks: list[str] = []
-    for character in json_text:
-        if character.isascii():
-            ascii_chunks.append(character)
-            continue
-        ascii_chunks.append(_escape_codepoint_for_json_ascii(character))
-    return "".join(ascii_chunks)
+    return _NON_ASCII_RUN.sub(_escape_non_ascii_run, json_text)
 
 
 def _ensure_ascii_json_bytes(json_bytes: bytes) -> bytes:
@@ -388,9 +380,10 @@ class JSONAdapter:
                     )
                     if effective_option & orjson.OPT_NON_STR_KEYS:
                         _check_null_key_collisions(result)
-                    if ensure_ascii:
-                        result = _ensure_ascii_json_bytes(result)
-                    return result.decode("utf-8") if ensure_str else result
+                    if ensure_str:
+                        text = result.decode("utf-8")
+                        return _ensure_ascii_json_text(text) if ensure_ascii else text
+                    return _ensure_ascii_json_bytes(result) if ensure_ascii else result
                 validated_option = _validate_orjson_dumps_parameters(
                     skipkeys=skipkeys,
                     check_circular=check_circular,
@@ -409,6 +402,8 @@ class JSONAdapter:
                     **kwargs,
                 )
                 if ensure_ascii:
+                    if ensure_str:
+                        return _ensure_ascii_json_text(result.decode("utf-8"))
                     result = _ensure_ascii_json_bytes(result)
             else:
                 result = _stdlib_dumps(
