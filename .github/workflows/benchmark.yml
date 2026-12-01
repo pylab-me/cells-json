@@ -8,6 +8,7 @@ on:
         type: string
         default: v0.3.3
   push:
+    branches: ['bench/non-finite-roi-20261201']
     tags: ['v*']
 
 permissions:
@@ -37,8 +38,13 @@ jobs:
           printf 'Baseline SHA: %s\nCandidate SHA: %s\n' "$source" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/baseline" --candidate "$GITHUB_WORKSPACE"
           cat benchmark-non-finite.md >> "$GITHUB_STEP_SUMMARY"
+          git worktree add --detach "$RUNNER_TEMP/pre-fix" 3578509454043c4dafb4e6618298f5b49b073ffc
+          python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/pre-fix" --candidate "$GITHUB_WORKSPACE" --report benchmark-pre-fix.md
+          cat benchmark-pre-fix.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: benchmark-non-finite
-          path: benchmark-non-finite.md
+          path: |
+            benchmark-non-finite.md
+            benchmark-pre-fix.md
           if-no-files-found: error
