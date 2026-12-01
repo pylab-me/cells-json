@@ -96,11 +96,7 @@ def test_allow_nan_compatibility(backend):
     assert stdlib_json.loads(dumps(NAN, backend=backend)) is None
     with pytest.raises(JSONEncodeError):
         dumps(NAN, backend=backend, allow_nan=False)
-    if backend == "json":
-        assert math.isnan(stdlib_json.loads(dumps(NAN, backend=backend, allow_nan=True)))
-    else:
-        with pytest.raises(JSONEncodeError, match="allow_nan=True"):
-            dumps(NAN, backend=backend, allow_nan=True)
+    assert math.isnan(stdlib_json.loads(dumps(NAN, backend=backend, allow_nan=True)))
     assert dumps(NAN, backend=backend, allow_nan=True, non_finite="null") == "null"
     with pytest.raises(JSONEncodeError):
         JSONAdapter(backend=backend).dumps(NAN, allow_nan=False)
@@ -427,8 +423,7 @@ def test_non_finite_cross_path_matrix(entry, policy, case):
         dump(data, stream, backend=backend, **options)
         return stream.getvalue()
 
-    unsupported = entry.startswith("orjson") and policy == "allow_true"
-    reject = unsupported or case == "collision" or (
+    reject = case == "collision" or (
         case != "literal" and policy in ("error", "allow_false")
     )
     if reject:
@@ -446,7 +441,7 @@ def test_non_finite_cross_path_matrix(entry, policy, case):
         else:
             assert result == expected
     if case == "callback":
-        assert calls == ([] if unsupported else [marker])
+        assert calls == [marker]
 
 
 def test_native_fast_path_special_key_provenance_and_callbacks():
@@ -477,3 +472,50 @@ def test_native_fast_path_quoted_tokens_and_nested_collisions():
         }
     with pytest.raises(JSONEncodeError, match="collision"):
         dumps({"outer": {NAN: 1, None: 2}}, backend="json")
+
+
+
+@pytest.mark.parametrize("backend", ["auto", "orjson"])
+def test_allow_nan_routes_once_to_stdlib(backend, monkeypatch):
+    import orjson
+    from cells.json import adapter
+
+    calls = []
+    def fail(*args, **kwargs):
+        raise AssertionError("orjson encoder was invoked")
+    monkeypatch.setattr(orjson, "dumps", fail)
+    marker = object()
+    def convert(value):
+        calls.append(value)
+        return {"value": NAN}
+    data = {"raw": INF, "custom": marker, "literal": "NaN"}
+    expected = '{"raw":Infinity,"custom":{"value":NaN},"literal":"NaN"}'
+    options = dict(backend=backend, allow_nan=True, default=convert, separators=(",", ":"))
+    assert dumps(data, **options) == expected
+    assert dumps(data, ensure_str=False, **options) == expected.encode("utf-8")
+    assert calls == [marker, marker]
+    for stream in (io.StringIO(), io.BytesIO()):
+        dump(data, stream, **options)
+        assert stream.getvalue() in (expected, expected.encode("utf-8"))
+    assert calls == [marker] * 4
+    with pytest.raises(JSONEncodeError, match="option"):
+        dumps(data, option=orjson.OPT_NAIVE_UTC, **options)
+    assert calls == [marker] * 4
+
+
+def test_allow_nan_fallback_stdlib_options_and_explicit_policy():
+    import orjson
+    data = {"z": Decimal("NaN"), "a": "中文"}
+    assert dumps(data, backend="orjson", allow_nan=True, indent=4, sort_keys=True, ensure_ascii=False) == stdlib_json.dumps(
+        data, allow_nan=True, indent=4, sort_keys=True, ensure_ascii=False, default=float
+    )
+    assert dumps(data, backend="orjson", allow_nan=True, non_finite="null",
+                 option=orjson.OPT_SORT_KEYS, ensure_ascii=False) == '{"a":"中文","z":null}'
+    with pytest.raises(JSONEncodeError):
+        dumps(data, backend="orjson", allow_nan=True, non_finite="error")
+    # Encoding capability does not change native decoder grammar.
+    from cells.json import loads, JSONDecodeError
+    encoded = dumps(NAN, backend="orjson", allow_nan=True)
+    assert math.isnan(loads(encoded, backend="json"))
+    with pytest.raises(JSONDecodeError):
+        loads(encoded, backend="orjson")
