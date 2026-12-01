@@ -89,7 +89,9 @@ payload = safe_json_dumps(
 | `separators=(",", ":")` | 支持；其他显式分隔符需要 `backend="json"` |
 | `skipkeys=True` | 编码前过滤不支持的字典键 |
 | `check_circular=False` | 接受该参数，但不保证与标准库的循环引用语义一致 |
-| `allow_nan=False` | 需要 `backend="json"` |
+| `non_finite="null"`（默认） | 支持；非有限浮点（值与 float 键，含类型转换产生的值）在两个 backend 上都编码为 `null` |
+| `non_finite="error"` | 支持；抛 `JSONEncodeError` 并指出首个非有限浮点的位置路径 |
+| `allow_nan` | 0.4.0 已移除；改用 `non_finite` |
 | 自定义编码器或解码器 `cls` | 需要 `backend="json"` |
 | `object_hook`、`object_pairs_hook`、`parse_float`、`parse_int`、`parse_constant` | 需要 `backend="json"` |
 

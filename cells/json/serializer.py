@@ -4,6 +4,7 @@ Provide general serialization logic for a range of Python data types. / 提供�
 """
 
 import json
+import math
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -65,6 +66,7 @@ class UniversalSerializer:
         ignore_unknown: bool = False,
         fail_on_circular: bool = False,
         use_dict: bool | None = None,
+        non_finite: str = "null",
     ):
         """Initialize the serializer. / 初始化序列化器。
 
@@ -74,12 +76,16 @@ class UniversalSerializer:
             ignore_unknown: Whether to ignore unknown types by serializing them as None. / 是否忽略未知类型（序列化为 None）。
             fail_on_circular: Whether to raise on circular references; return a marker string when False. / 发现循环引用时是否抛出异常。如果为 False，则返回标记字符串。
             use_dict: Whether to inspect __dict__ or __slots__; the default depends on ignore_unknown. / 是否尝试通过 __dict__ 或 __slots__ 序列化自定义对象。默认根据 ignore_unknown 自动决定。
+            non_finite: Policy for non-finite floats (inf/nan, including values produced by type conversion and float dict keys): "null" encodes them as null, "error" raises JSONEncodeError with the value path. / 非有限浮点（inf/nan，含类型转换产生的值与 float 字典键）的策略："null" 编码为 null，"error" 抛 JSONEncodeError 并带值路径。
         """
+        if non_finite not in ("null", "error"):
+            raise ValueError(f"non_finite must be 'null' or 'error', got {non_finite!r}")
         self._custom_default = default
         self._strict = strict
         self._ignore_unknown = ignore_unknown
         self._fail_on_circular = fail_on_circular
         self._use_dict = use_dict if use_dict is not None else not ignore_unknown
+        self.non_finite = non_finite
         self._seen: set[int] = set()
         self._type_cache: dict[type, Callable[[Any], Any]] = {}
 
@@ -226,6 +232,93 @@ class UniversalSerializer:
         self._seen.clear()
         return self._serialize_recursive(obj)
 
+    def _convert_with_policy(
+        self, obj: Any, _seen: set[int] | None = None, _path: str = "$"
+    ) -> Any:
+        """Convert a tree and enforce the non-finite policy in the same walk. / 一遍遍历内完成转换与非有限策略。
+
+        Fusing conversion and policy keeps enforcement to one recursive pass:
+        every scalar a conversion produces is checked at the position where it
+        appears, so error paths stay exact without a second walk. Unlike
+        encode(), dict keys are preserved exactly as the backend would receive
+        them (no str() coercion), so a policy pass never changes how a key is
+        rendered; leaf conversion goes through default(), which is where
+        non-finite floats are often *created* (Decimal, numpy, to_dict(), ...),
+        so checking only the raw input would miss those.
+        转换与策略融合为一遍：转换产出的每个标量都在其出现位置被检查，
+        错误路径保持精确且无需第二遍遍历。与 encode() 不同，字典键按 backend
+        收到的原样保留（不做 str() 强制转换），策略处理不会改变键的渲染；
+        叶子转换走 default()——非有限浮点常在那里才被造出来（Decimal、numpy、
+        to_dict() 等），只检查原始输入会漏掉。
+        """
+        if obj is None or isinstance(obj, (str, int, bool)):
+            return obj
+        if isinstance(obj, float):
+            if math.isfinite(obj):
+                return obj
+            if self.non_finite == "error":
+                raise JSONEncodeError(obj, f"non-finite float value at {_path}: {obj!r}")
+            return None
+        if _seen is None:
+            _seen = set()
+        obj_id = id(obj)
+        if obj_id in _seen:
+            if self._fail_on_circular:
+                raise CircularReferenceError(obj)
+            raise ValueError("Circular reference detected")
+        error_mode = self.non_finite == "error"
+        if isinstance(obj, dict):
+            _seen.add(obj_id)
+            try:
+                converted: dict[Any, Any] = {}
+                for key, value in obj.items():
+                    new_key = key
+                    if isinstance(key, float) and not math.isfinite(key):
+                        if error_mode:
+                            raise JSONEncodeError(
+                                key,
+                                f"non-finite float dict key at {_policy_path(_path, key)}: {key!r}",
+                            )
+                        new_key = None
+                    child_path = _policy_path(_path, key) if error_mode else ""
+                    converted[new_key] = self._convert_with_policy(value, _seen, child_path)
+                return converted
+            finally:
+                _seen.discard(obj_id)
+        if isinstance(obj, (list, tuple, set)):
+            _seen.add(obj_id)
+            try:
+                return [
+                    self._convert_with_policy(
+                        item, _seen, f"{_path}[{index}]" if error_mode else ""
+                    )
+                    for index, item in enumerate(obj)
+                ]
+            finally:
+                _seen.discard(obj_id)
+        try:
+            res = self.default(obj)
+        except JSONEncodeError:
+            return self._handle_unknown(obj)
+        if res is None and self._ignore_unknown:
+            return None
+        if res is not obj:
+            return self._convert_with_policy(res, _seen, _path)
+        return self._handle_unknown(obj)
+
+    def _encode_with_policy(self, obj: Any, default: Any = None) -> Any:
+        """Convert a tree and apply this serializer's non-finite policy. / 转换值树并应用本序列化器的非有限策略。"""
+        if default is not None:
+            # @AI: A per-call default replaces the constructor default for this
+            # conversion only; restore it even when conversion raises.
+            original = self._custom_default
+            self._custom_default = default
+            try:
+                return self._convert_with_policy(obj)
+            finally:
+                self._custom_default = original
+        return self._convert_with_policy(obj)
+
     def dumps(self, obj: Any, recursive: bool = False, **kwargs: Any) -> str:
         """Serialize an object to a JSON string. / 将对象序列化为 JSON 字符串。
 
@@ -241,11 +334,22 @@ class UniversalSerializer:
             JSONEncodeError: Raised when serialization fails. / 序列化失败时抛出。
             CircularReferenceError: Raised when a circular reference is detected. / 发现循环引用时抛出。
         """
+        if "allow_nan" in kwargs:
+            raise TypeError(
+                "dumps() parameter 'allow_nan' was removed; "
+                "use non_finite='null' or non_finite='error' instead"
+            )
         try:
+            # @AI: The stdlib backend has no native null-normalization, so the
+            # policy is enforced on the converted tree in both modes; the
+            # allow_nan=False below is a safety net for values a caller-supplied
+            # default could still produce during encoding. The recursive branch
+            # keeps encode()'s established marker semantics for circular data.
             if recursive or self._fail_on_circular or not kwargs.get("check_circular", True):
-                return json.dumps(self.encode(obj), **kwargs)
-            else:
-                return json.dumps(obj, default=self.default, **kwargs)
+                converted = apply_non_finite_policy(self.encode(obj), self.non_finite)
+                return json.dumps(converted, allow_nan=False, **kwargs)
+            converted = self._encode_with_policy(obj, kwargs.pop("default", None))
+            return json.dumps(converted, allow_nan=False, **kwargs)
         except (TypeError, ValueError) as e:
             if "Circular reference" in str(e) and self._fail_on_circular:
                 raise CircularReferenceError(obj)
@@ -262,13 +366,78 @@ class UniversalSerializer:
         Raises:
             JSONEncodeError: Raised when serialization fails. / 序列化失败时抛出。
         """
+        if "allow_nan" in kwargs:
+            raise TypeError(
+                "dump() parameter 'allow_nan' was removed; "
+                "use non_finite='null' or non_finite='error' instead"
+            )
         try:
             if self._fail_on_circular or not kwargs.get("check_circular", True):
-                json.dump(self.encode(obj), fp, **kwargs)
-            else:
-                json.dump(obj, fp, default=self.default, **kwargs)
+                converted = apply_non_finite_policy(self.encode(obj), self.non_finite)
+                json.dump(converted, fp, allow_nan=False, **kwargs)
+                return
+            converted = self._encode_with_policy(obj, kwargs.pop("default", None))
+            json.dump(converted, fp, allow_nan=False, **kwargs)
         except (TypeError, ValueError) as e:
             raise JSONEncodeError(obj, str(e)) from e
+
+
+def _policy_path(path: str, key: Any) -> str:
+    """Format one dict step of a non-finite error path. / 格式化非有限错误路径的一步字典键。"""
+    if isinstance(key, str) and key.isidentifier():
+        return f"{path}.{key}"
+    return f"{path}[{key!r}]"
+
+
+def apply_non_finite_policy(obj: Any, policy: str) -> Any:
+    """Apply the non-finite float policy to an already-converted tree. / 对已转换的值树应用非有限浮点策略。
+
+    Args:
+        obj: A tree of basic JSON types (dict/list/scalars), e.g. from
+            UniversalSerializer.encode. / 基础 JSON 类型组成的值树。
+        policy: "null" replaces non-finite floats (values and dict keys) with
+            None; "error" raises JSONEncodeError naming the first path. / 策略。
+
+    Returns:
+        The tree with non-finite floats normalized (policy "null"), or the
+        unchanged tree when every float is finite. / 归一化后的值树。
+
+    Raises:
+        JSONEncodeError: Policy "error" and a non-finite float is present.
+    """
+    return _apply_non_finite(obj, policy, "$")
+
+
+def _apply_non_finite(obj: Any, policy: str, path: str) -> Any:
+    """Walk one converted tree, normalizing or rejecting non-finite floats. / 遍历一棵已转换的值树，归一化或拒绝非有限浮点。"""
+    if isinstance(obj, float):
+        if math.isfinite(obj):
+            return obj
+        if policy == "error":
+            raise JSONEncodeError(obj, f"non-finite float value at {path}: {obj!r}")
+        return None
+    if isinstance(obj, dict):
+        normalized: dict[Any, Any] = {}
+        for key, value in obj.items():
+            new_key = key
+            if isinstance(key, float) and not math.isfinite(key):
+                if policy == "error":
+                    raise JSONEncodeError(
+                        key,
+                        f"non-finite float dict key at {_policy_path(path, key)}: {key!r}",
+                    )
+                new_key = None
+            # @AI: Paths are only materialized in error mode; building them in
+            # null mode would tax every node for a message nobody reads.
+            child_path = _policy_path(path, key) if policy == "error" else ""
+            normalized[new_key] = _apply_non_finite(value, policy, child_path)
+        return normalized
+    if isinstance(obj, (list, tuple)):
+        return [
+            _apply_non_finite(item, policy, f"{path}[{index}]" if policy == "error" else "")
+            for index, item in enumerate(obj)
+        ]
+    return obj
 
 
 def universal_serializer(obj: Any) -> Any:
@@ -292,6 +461,7 @@ def safe_json_dumps(
     ignore_unknown: bool = False,
     fail_on_circular: bool = False,
     use_dict: bool | None = None,
+    non_finite: str = "null",
     **kwargs: Any,
 ) -> str:
     """Serialize JSON safely with explicit configuration parameters. / 安全的 JSON 序列化函数 (显式参数版)。
@@ -327,6 +497,7 @@ def safe_json_dumps(
             ignore_unknown=ignore_unknown,
             fail_on_circular=fail_on_circular,
             use_dict=use_dict,
+            non_finite=non_finite,
         )
         return serializer.dumps(data, recursive=True, **kwargs)
     except (JSONSerializationError, JSONEncodeError, CircularReferenceError):

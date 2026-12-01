@@ -89,7 +89,9 @@ payload = safe_json_dumps(
 | `separators=(",", ":")` | 対応。ほかの明示的な区切り文字には `backend="json"` が必要 |
 | `skipkeys=True` | エンコード前に未対応の辞書キーを除外 |
 | `check_circular=False` | 受け付けるが、標準ライブラリと同じ循環参照の動作は保証しない |
-| `allow_nan=False` | `backend="json"` が必要 |
+| `non_finite="null"`（デフォルト） | 対応。非有限浮動小数点（値と float キー、型変換で生成されたものを含む）は両 backend で `null` にエンコード |
+| `non_finite="error"` | 対応。最初の非有限浮動小数点のパスを示す `JSONEncodeError` を送出 |
+| `allow_nan` | 0.4.0 で削除。`non_finite` を使用 |
 | カスタムエンコーダー・デコーダーの `cls` | `backend="json"` が必要 |
 | `object_hook`、`object_pairs_hook`、`parse_float`、`parse_int`、`parse_constant` | `backend="json"` が必要 |
 

@@ -89,7 +89,9 @@ Unsupported options do not trigger an automatic backend switch. Select `backend=
 | `separators=(",", ":")` | Supported; other explicit separators require `backend="json"` |
 | `skipkeys=True` | Filters unsupported dictionary keys before encoding |
 | `check_circular=False` | Accepted; does not guarantee standard-library circular-reference semantics |
-| `allow_nan=False` | Requires `backend="json"` |
+| `non_finite="null"` (default) | Supported; non-finite floats (values and float keys, including ones produced by type conversion) encode as `null` on both backends |
+| `non_finite="error"` | Supported; raises `JSONEncodeError` naming the path of the first non-finite float |
+| `allow_nan` | Removed in 0.4.0; use `non_finite` |
 | Custom encoder/decoder `cls` | Requires `backend="json"` |
 | `object_hook`, `object_pairs_hook`, `parse_float`, `parse_int`, `parse_constant` | Require `backend="json"` |
 

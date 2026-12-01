@@ -25,6 +25,7 @@ _SERIALIZER_CONFIG_KEYS = {
     "ignore_unknown",
     "fail_on_circular",
     "use_dict",
+    "non_finite",
 }
 _ORJSON_SAFE_DUMPS_KWARGS = {"default"}
 _ORJSON_SAFE_LOADS_KWARGS = set()
@@ -101,7 +102,6 @@ def _validate_orjson_dumps_parameters(
     *,
     skipkeys: bool,
     check_circular: bool,
-    allow_nan: bool,
     cls: Any,
     indent: Any,
     separators: Any,
@@ -109,8 +109,6 @@ def _validate_orjson_dumps_parameters(
     extra_kwargs: dict[str, Any],
 ) -> int:
     option = 0
-    if not allow_nan:
-        _raise_orjson_parameter_error("dumps", "allow_nan")
     if not _is_default_json_encoder(cls):
         _raise_orjson_parameter_error("dumps", "cls")
     if indent is not None:
@@ -180,6 +178,7 @@ class JSONAdapter:
         self._ensure_str = kwargs.pop("ensure_str", None)
         self._use_builtin = use_builtin
         self._serializer = UniversalSerializer(**kwargs)
+        self._non_finite = self._serializer.non_finite
         self._orjson_option = 0
         if HAS_ORJSON and self._use_builtin:
             for opt_name in [
@@ -189,6 +188,28 @@ class JSONAdapter:
             ]:
                 self._orjson_option |= getattr(orjson, opt_name, 0)
 
+    def _apply_policy(self, obj: Any, default: Any) -> Any:
+        """Convert a tree with the effective default and apply the non-finite policy.
+
+        Conversion must precede the policy walk: non-finite floats are often
+        created by conversion itself (Decimal, numpy scalars, to_dict()).
+        A per-call default replaces the adapter serializer's default for this
+        conversion only.
+        """
+        base = self._serializer
+        if default is None:
+            serializer = base
+        else:
+            serializer = UniversalSerializer(
+                default=default,
+                strict=base._strict,
+                ignore_unknown=base._ignore_unknown,
+                fail_on_circular=base._fail_on_circular,
+                use_dict=base._use_dict,
+                non_finite=base.non_finite,
+            )
+        return serializer._convert_with_policy(obj)
+
     def dumps(
         self,
         obj: Any,
@@ -196,7 +217,6 @@ class JSONAdapter:
         skipkeys: bool = False,
         ensure_ascii: bool = True,
         check_circular: bool = True,
-        allow_nan: bool = True,
         cls: Any = None,
         indent: int | str | None = None,
         separators: tuple[str, str] | None = None,
@@ -206,13 +226,25 @@ class JSONAdapter:
         option: int | None = None,
         **kwargs: Any,
     ) -> Union[str, bytes]:
+        if "allow_nan" in kwargs:
+            raise TypeError(
+                "dumps() parameter 'allow_nan' was removed; "
+                "use non_finite='null' or non_finite='error' instead"
+            )
         ensure_str = self._ensure_str if self._ensure_str is not None else ensure_str
         try:
-            if HAS_ORJSON and self._backend != "json":
+            use_orjson = HAS_ORJSON and self._backend != "json"
+            # @AI: orjson already normalizes non-finite floats to null, so the
+            # default policy costs nothing on the fast path. Every other
+            # combination (error policy on either backend, null policy on the
+            # stdlib backend) is enforced on the converted tree before dispatch.
+            if self._non_finite == "error" or not use_orjson:
+                obj = self._apply_policy(obj, default)
+                default = None
+            if use_orjson:
                 validated_option = _validate_orjson_dumps_parameters(
                     skipkeys=skipkeys,
                     check_circular=check_circular,
-                    allow_nan=allow_nan,
                     cls=cls,
                     indent=indent,
                     separators=separators,
@@ -234,7 +266,6 @@ class JSONAdapter:
                     skipkeys=skipkeys,
                     ensure_ascii=ensure_ascii,
                     check_circular=check_circular,
-                    allow_nan=allow_nan,
                     cls=cls,
                     indent=indent,
                     separators=separators,
@@ -258,7 +289,6 @@ class JSONAdapter:
         skipkeys: bool,
         ensure_ascii: bool,
         check_circular: bool,
-        allow_nan: bool,
         cls: Any,
         indent: int | str | None,
         separators: tuple[str, str] | None,
@@ -273,7 +303,11 @@ class JSONAdapter:
             skipkeys=skipkeys,
             ensure_ascii=ensure_ascii,
             check_circular=check_circular,
-            allow_nan=allow_nan,
+            # @AI: The non-finite policy was already applied to the tree in
+            # dumps(); allow_nan=False is the safety net so a value produced
+            # by a caller-supplied default during encoding can never leak an
+            # Infinity/NaN token into the output.
+            allow_nan=False,
             cls=json_cls,
             indent=indent,
             separators=separators,
@@ -302,7 +336,6 @@ class JSONAdapter:
         skipkeys: bool = False,
         ensure_ascii: bool = True,
         check_circular: bool = True,
-        allow_nan: bool = True,
         cls: Any = None,
         indent: int | str | None = None,
         separators: tuple[str, str] | None = None,
@@ -316,7 +349,6 @@ class JSONAdapter:
             skipkeys=skipkeys,
             ensure_ascii=ensure_ascii,
             check_circular=check_circular,
-            allow_nan=allow_nan,
             cls=cls,
             indent=indent,
             separators=separators,
@@ -440,7 +472,6 @@ def dumps(
     skipkeys: bool = False,
     ensure_ascii: bool = True,
     check_circular: bool = True,
-    allow_nan: bool = True,
     cls: Any = None,
     indent: int | str | None = None,
     separators: tuple[str, str] | None = None,
@@ -459,7 +490,6 @@ def dumps(
         skipkeys=skipkeys,
         ensure_ascii=ensure_ascii,
         check_circular=check_circular,
-        allow_nan=allow_nan,
         cls=cls,
         indent=indent,
         separators=separators,
@@ -478,7 +508,6 @@ def dump(
     skipkeys: bool = False,
     ensure_ascii: bool = True,
     check_circular: bool = True,
-    allow_nan: bool = True,
     cls: Any = None,
     indent: int | str | None = None,
     separators: tuple[str, str] | None = None,
@@ -497,7 +526,6 @@ def dump(
         skipkeys=skipkeys,
         ensure_ascii=ensure_ascii,
         check_circular=check_circular,
-        allow_nan=allow_nan,
         cls=cls,
         indent=indent,
         separators=separators,
