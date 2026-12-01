@@ -361,7 +361,8 @@ def safe_json_dumps(
     ignore_unknown: bool = False,
     fail_on_circular: bool = False,
     use_dict: bool | None = None,
-    non_finite: str = "null",
+    non_finite: NonFinitePolicy | None = None,
+    allow_nan: bool | None = None,
     **kwargs: Any,
 ) -> str:
     """Serialize JSON safely with explicit configuration parameters. / 安全的 JSON 序列化函数 (显式参数版)。
