@@ -127,14 +127,14 @@ def _check_null_key_collisions(result: bytes) -> None:
 
 # Strict validation / 严格数值校验
 
-def _format_validation_path(path: tuple | str) -> str:
+def _format_validation_path(path: tuple) -> str:
     """Render a linked path only on failure. / 仅在发生异常时构造路径字符串。"""
     segments = []
-    while isinstance(path, tuple) and path:
+    while path:
         parent, key, is_index = path
         segments.append((key, is_index))
         path = parent
-    result = path if isinstance(path, str) else "$"
+    result = "$"
     for key, is_index in reversed(segments):
         result = f"{result}[{key}]" if is_index else _policy_path(result, key)
     return result
@@ -142,13 +142,13 @@ def _format_validation_path(path: tuple | str) -> str:
 
 def _orjson_error_validator(option: int, skipkeys: bool):
     """Validate without replacing native encoding. / 不替换原生编码，仅校验数值。"""
-    paths: dict[int, str] = {}
+    paths: dict[int, tuple] = {}
     seen: set[int] = set()
     passthrough = bool(option & orjson.OPT_PASSTHROUGH_SUBCLASS)
     non_str_keys = bool(option & orjson.OPT_NON_STR_KEYS)
     np = _serializer_module.np if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY else None
 
-    def visit_sequence(obj: Any, path: tuple | str) -> None:
+    def visit_sequence(obj: Any, path: tuple) -> None:
         """Avoid recursive calls and path allocation for finite primitives. / 有限原生标量无需递归调用及路径分配。"""
         for index, value in enumerate(obj):
             kind = type(value)
@@ -158,7 +158,7 @@ def _orjson_error_validator(option: int, skipkeys: bool):
             elif value is not None and kind not in (str, int, bool):
                 visit(value, (path, index, True))
 
-    def visit_mapping(obj: dict, path: tuple | str) -> None:
+    def visit_mapping(obj: dict, path: tuple) -> None:
         """Validate retained members and native numeric keys. / 校验保留成员及原生数值键。"""
         for key, value in obj.items():
             if type(key) is not str:
@@ -179,7 +179,7 @@ def _orjson_error_validator(option: int, skipkeys: bool):
             elif value is not None and kind not in (str, int, bool):
                 visit(value, (path, key, False))
 
-    def visit(obj: Any, path: tuple | str = ()) -> None:
+    def visit(obj: Any, path: tuple = ()) -> None:
         # 1. Native scalars / 原生标量
         kind = type(obj)
         if obj is None or kind in (str, int, bool):
@@ -224,11 +224,7 @@ def _orjson_error_validator(option: int, skipkeys: bool):
         # 3. Defer unsupported objects to the actual encoder callback.
         # 不支持的对象交由实际编码器回调处理。
         if not (mapping or sequence or dataclass):
-            # Keep only the rendered callback path, not its ancestor tuples.
-            # 仅保留回调对象的路径字符串，不持有祖先路径节点。
-            identity = id(obj)
-            if identity not in paths:
-                paths[identity] = _format_validation_path(path)
+            paths.setdefault(id(obj), path)
             return
 
         # 4. Active ancestry and container dispatch / 当前递归路径及容器分派

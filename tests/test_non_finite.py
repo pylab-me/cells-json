@@ -385,3 +385,19 @@ def test_mapping_copy_preserves_skips_and_normalized_keys():
     assert list(stdlib_json.loads(output).items()) == [
         ("first", 1.2), ("null", 2), ("last", 3),
     ]
+
+
+
+def test_single_pass_stdlib_preserves_literal_special_keys_and_strings():
+    """Preserve literal text while normalizing numeric values and keys. / 保留文本键和值，仅归一化数值。"""
+    data = {"NaN": "Infinity", "escaped": '"NaN"\\', NAN: NAN, "nested": [INF, "NaN"]}
+    expected = {"NaN": "Infinity", "escaped": '"NaN"\\', "null": None, "nested": [None, "NaN"]}
+    for indent in (None, 2, "\t"):
+        assert stdlib_json.loads(dumps(data, backend="json", indent=indent)) == expected
+
+
+def test_single_pass_stdlib_collision_with_custom_separators():
+    """Check collisions under valid custom whitespace. / 自定义空白分隔符下仍检测键冲突。"""
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps({NAN: 1, "null": 2}, backend="json", separators=(", ", " : "))
+    assert stdlib_json.loads(dumps(["null", {"null": 1}], backend="json")) == ["null", {"null": 1}]

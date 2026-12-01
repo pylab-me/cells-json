@@ -11,7 +11,6 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
@@ -323,26 +322,25 @@ def _convert_mapping(
     skipkeys: bool,
 ) -> dict:
     """Filter keys, resolve key policy, then convert retained values. / 先过滤键，再处理键策略，最后转换保留成员的值。"""
-    result = None
+    result = {}
     null_key_present = False
+    changed = False
     error_mode = policy == "error"
     null_mode = policy == "null"
-    native_mode = policy == "native"
-
-    for index, (key, value) in enumerate(obj.items()):
-        # 1. Key policy / 键策略
+    for key, value in obj.items():
+        # @AI: Ordinary string keys need neither conversion nor type filtering.
+        # 普通字符串键无需转换或类型过滤。
         if type(key) is str:
             new_key = key
+            child_path = _policy_path(path, key) if error_mode else path
         else:
+            # A skipped key must never trigger value conversion or validation.
+            # 被跳过的键不得触发对应值的转换或校验。
             if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
-                # Preserve the processed prefix without repeating any callback.
-                # 保留已处理前缀，不重复执行回调。
-                if result is None:
-                    result = dict(islice(obj.items(), index))
+                changed = True
                 continue
-            new_key = _convert_key(
-                key, policy, _policy_path(path, key) if error_mode else path, recursive
-            )
+            child_path = _policy_path(path, key) if error_mode else path
+            new_key = _convert_key(key, policy, child_path, recursive)
 
         # JSON keys are strings; None and "null" share the same encoded key.
         # JSON 对象键为字符串；None 与 "null" 的编码键相同。
@@ -351,23 +349,10 @@ def _convert_mapping(
                 raise JSONEncodeError(key, f"non-finite/null dict key collision at {path}")
             null_key_present = True
 
-        # 2. Value policy / 值策略
-        kind = type(value)
-        if value is None or kind in (str, int, bool):
-            child = value
-        elif kind is float and (native_mode or math.isfinite(value)):
-            child = value
-        else:
-            child = convert(value, _policy_path(path, key) if error_mode else path)
-
-        # 3. Copy on first change / 首次变化时复制
-        if result is None:
-            if new_key is key and child is value:
-                continue
-            result = dict(islice(obj.items(), index))
+        child = convert(value, child_path)
         result[new_key] = child
-
-    return obj if result is None else result
+        changed |= new_key is not key or child is not value
+    return result if changed else obj
 
 
 def _convert_sequence(
@@ -491,9 +476,70 @@ def _prepare_stdlib_encoding(
     return encoder, obj
 
 
+# Experiment: native Python encoder, one traversal / 实验：标准库 Python 编码器单遍转换
+
+def _single_pass_null_dumps(obj: Any, encoder: json.JSONEncoder) -> str:
+    """Encode native values and default results in one pass. / 单遍编码原生值和回调结果。
+
+    Uses CPython's private Python encoder hook for this benchmark only.
+    仅在性能实验中使用 CPython 私有 Python 编码器接口。
+    """
+    def floatstr(value: float) -> str:
+        return float.__repr__(value) if math.isfinite(value) else "null"
+
+    quote = (
+        json.encoder.encode_basestring_ascii if encoder.ensure_ascii
+        else json.encoder.encode_basestring
+    )
+    indent = encoder.indent
+    if indent is not None and not isinstance(indent, str):
+        indent = " " * indent
+
+    # The native Python iterator handles keys, callbacks and circular references.
+    # 由标准库 Python 迭代器处理键、回调和循环引用。
+    iterate = json.encoder._make_iterencode(
+        {}, encoder.default, quote, indent, floatstr,
+        encoder.key_separator, encoder.item_separator,
+        encoder.sort_keys, encoder.skipkeys, False,
+    )
+    result = "".join(iterate(obj, 0))
+
+    # Check normalized null key collisions without confusing string values with keys.
+    # 检查归一化 null 键冲突，不将字符串值误判为对象键。
+    if result.count('"null"') >= 2:
+        def check_pairs(pairs):
+            if sum(key == "null" for key, _ in pairs) > 1:
+                raise JSONEncodeError(message='non-finite/null dict key collision: "null"')
+            return dict(pairs)
+
+        json.loads(result, object_pairs_hook=check_pairs)
+    return result
+
+
+def _can_use_single_pass(kwargs: dict) -> bool:
+    """Keep existing contracts for special encoders/options. / 特殊编码器和选项保留原有契约。"""
+    separators = kwargs.get("separators")
+    return (
+        kwargs["policy"] == "null"
+        and not kwargs.get("recursive")
+        and not kwargs.get("fail_on_circular")
+        and kwargs.get("cls") in (None, json.JSONEncoder)
+        and not kwargs.get("sort_keys")
+        and kwargs.get("check_circular", True)
+        and (
+            separators is None
+            or (separators[0].strip() == "," and separators[1].strip() == ":")
+        )
+        and (not isinstance(kwargs.get("indent"), str) or not kwargs["indent"].strip())
+    )
+
+
 def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
     """Encode the prepared object using the selected JSONEncoder. / 使用所选 JSONEncoder 编码已准备的对象。"""
     try:
+        if _can_use_single_pass(kwargs):
+            encoder, _ = _prepare_stdlib_encoding(obj, **{**kwargs, "policy": "native"})
+            return _single_pass_null_dumps(obj, encoder)
         encoder, converted = _prepare_stdlib_encoding(obj, **kwargs)
         return encoder.encode(converted)
     except JSONEncodeError:
