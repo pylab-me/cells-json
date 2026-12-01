@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: 'BENCH: Final native acceptance'
+    name: 'BENCH: stdlib fallback'
     runs-on: ubuntu-latest
     env:
       PYTHONUTF8: '1'
@@ -25,13 +25,13 @@ jobs:
       - run: python -m pip install orjson==3.13.0 pytest numpy
       - name: Cross-path acceptance before benchmark
         run: python -m pytest tests -q
-      - name: Compare directly with native backends
+      - name: Compare native backends and allow_nan fallback
         shell: bash
         run: |
           script="$GITHUB_WORKSPACE/tests/benchmark_native.py"
           report="$GITHUB_WORKSPACE/benchmark-native.md"
-          printf '# Native backend overhead\n' > "$report"
-          for spec in 'historical:v0.3.3' 'dev:3578509454043c4dafb4e6618298f5b49b073ffc' 'control:4f8c96dac85fcca4852f86dcd4ab2507ff454dfa' 'candidate:89021a91258bc6e881b0d979f8bea2a50cf96214'; do
+          printf '# Native backend overhead and allow_nan fallback\n' > "$report"
+          for spec in 'control:89021a91258bc6e881b0d979f8bea2a50cf96214' 'candidate:6b883a287eda22ec926829dc3b49110c2f00a0e6'; do
             label=${spec%%:*}
             ref=${spec#*:}
             source="$RUNNER_TEMP/$label"

@@ -128,6 +128,33 @@ def report(label):
         assert a.getvalue() == b.getvalue()
         row("json", "stream_large", policy, native, wrapper, 10)
 
+    print("\n### allow_nan=True — stdlib native semantics")
+    print("Prior explicit stdlib is the comparable control; prior orjson rejection is not a timing baseline.")
+    print("| Backend | Workload | Policy | Native ops/s | Wrapper ops/s | Wrapper/native | Native KiB | Wrapper KiB |")
+    print("|---|---|---|---:|---:|---:|---:|---:|")
+    for name, (payload, callback) in data.items():
+        for backend in ("json", "orjson", "auto"):
+            # Earlier control did not support fallback. Never time an error as successful encoding.
+            if label.startswith("control") and backend != "json":
+                continue
+            for as_bytes in ((False, True) if backend == "orjson" else (False,)):
+                opts = dict(backend=backend, allow_nan=True, ensure_ascii=False,
+                            separators=(",", ":"), ensure_str=not as_bytes)
+                if callback is not None and name != "mixed_builtin":
+                    opts["default"] = callback
+
+                def native():
+                    output = json.dumps(payload, default=callback, allow_nan=True,
+                                        ensure_ascii=False, separators=(",", ":"))
+                    return output.encode("utf-8") if as_bytes else output
+
+                def wrapper():
+                    return cells_json.dumps(payload, **opts)
+
+                assert wrapper() == native(), (backend, name, as_bytes)
+                row(backend, name, "allow_nan=True/bytes" if as_bytes else "allow_nan=True/str",
+                    native, wrapper, 10 if name == "large" else 100)
+
     print("\n### Strict rejection (separate failure workload)")
     if supports:
         payload = {"values": [1.0, float("nan")]}

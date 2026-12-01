@@ -43,7 +43,7 @@ def resolve_non_finite(
     allow_nan: bool | None = None,
     fallback: NonFinitePolicy = "null",
 ) -> _EncodingPolicy:
-    """Explicit policy wins; otherwise select stdlib-native behavior (unsupported backends must reject). / 显式策略优先，否则沿用所选后端的兼容行为。"""
+    """Explicit policy wins; otherwise select stdlib-native behavior. / 显式策略优先，否则沿用所选后端的兼容行为。"""
     if non_finite is not None:
         if non_finite not in ("null", "error"):
             raise ValueError(f"non_finite must be 'null' or 'error', got {non_finite!r}")
@@ -159,15 +159,15 @@ class UniversalSerializer:
         if isinstance(obj, timedelta):
             return lambda o: o.total_seconds()
         if isinstance(obj, Decimal):
-            return lambda o: float(o)
+            return float
         if isinstance(obj, UUID):
-            return lambda o: str(o)
+            return str
         if isinstance(obj, Enum):
             return lambda o: o.value
         if isinstance(obj, Path):
             return lambda o: o.as_posix()
         if isinstance(obj, (set, tuple)):
-            return lambda o: list(o)
+            return list
 
         # 2. Scientific computing / 科学计算
         if HAS_NUMPY:

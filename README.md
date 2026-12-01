@@ -91,7 +91,7 @@ Unsupported options do not trigger an automatic backend switch. Select `backend=
 | `check_circular=False` | Accepted; does not guarantee standard-library circular-reference semantics |
 | `non_finite="null"` (default) | Non-finite values become `null`; non-finite float keys become the string `"null"`. Ambiguous normalized keys raise `JSONEncodeError` |
 | `non_finite="error"` | Supported; raises `JSONEncodeError` naming the path of the first non-finite float |
-| `allow_nan` | Compatibility parameter; `False` selects error, `True` permits stdlib-native non-finite tokens; unsupported orjson mode raises `JSONEncodeError`. Explicit `non_finite` takes precedence. |
+| `allow_nan` | Compatibility parameter; `False` selects error, `True` selects stdlib-native encoding, including when orjson is requested. Explicit `non_finite` takes precedence. |
 | Custom encoder/decoder `cls` | Requires `backend="json"` |
 | `object_hook`, `object_pairs_hook`, `parse_float`, `parse_int`, `parse_constant` | Require `backend="json"` |
 
@@ -107,7 +107,7 @@ data = loads('{"amount": 19.95}', parse_float=Decimal, backend="json")
 assert data["amount"] == Decimal("19.95")
 ```
 
-The non-finite policy applies to encoding only. `allow_nan=True` preserves stdlib NaN/Infinity tokens with `backend="json"`; orjson explicitly rejects this mode (unless an explicit `non_finite` overrides it). Decoding retains native backend behavior. The caller's explicit `default` and a custom stdlib encoder's `default()` control unsupported-type conversion. Recursive helpers retain stringified keys and circular markers; non-finite float keys use the encoding policy before stringification. Do not mutate the input graph during encoding; exceptional key normalization needs stable key provenance. Backend-native integer ranges and other dictionary-key behavior can still differ.
+The non-finite policy applies to encoding only. `allow_nan=True` selects the stdlib encoder before encoding, even for `backend="orjson"` or `"auto"`. Explicit `non_finite` takes precedence. Nonzero orjson `option` flags cannot be preserved by the fallback and raise `JSONEncodeError`; other stdlib parameters are honored. An orjson-selected adapter preserves bytes when `ensure_str=False`. Decode NaN/Infinity using `backend="json"`; native orjson decoding rejects these non-standard tokens. Decoding retains native backend behavior. The caller's explicit `default` and a custom stdlib encoder's `default()` control unsupported-type conversion. Recursive helpers retain stringified keys and circular markers; non-finite float keys use the encoding policy before stringification. Do not mutate the input graph during encoding; exceptional key normalization needs stable key provenance. Backend-native integer ranges and other dictionary-key behavior can still differ.
 
 ## Supported type conversions
 

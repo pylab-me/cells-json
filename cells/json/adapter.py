@@ -370,19 +370,23 @@ class JSONAdapter:
         ensure_str = self._ensure_str if self._ensure_str is not None else ensure_str
         try:
             use_orjson = HAS_ORJSON and self._backend != "json"
-            if use_orjson:
-                if policy == "native":
-                    raise JSONEncodeError(message='allow_nan=True is unsupported by orjson; use backend="json"')
+            # Select the compatible encoder before any object is visited.
+            # 编码前一次性选择兼容后端；不遍历对象，也不重试回调。
+            stdlib_fallback = use_orjson and policy == "native"
+            if stdlib_fallback and option:
+                raise JSONEncodeError(message='allow_nan=True uses stdlib and cannot preserve orjson option flags')
+            if use_orjson and not stdlib_fallback:
                 if (
                     policy == "null" and not skipkeys and cls in (None, json.JSONEncoder)
                     and indent is None and not sort_keys and not kwargs
                     and (separators is None or separators == (",", ":"))
                 ):
+                    effective_option = self._orjson_option if option is None else option | self._orjson_option
                     result = orjson.dumps(
                         obj, default=self._serializer.default if default is None else default,
-                        option=self._orjson_option if option is None else option | self._orjson_option,
+                        option=effective_option,
                     )
-                    if (self._orjson_option if option is None else option | self._orjson_option) & orjson.OPT_NON_STR_KEYS:
+                    if effective_option & orjson.OPT_NON_STR_KEYS:
                         _check_null_key_collisions(result)
                     if ensure_ascii:
                         result = _ensure_ascii_json_bytes(result)
@@ -420,6 +424,8 @@ class JSONAdapter:
                     **kwargs,
                 )
 
+            if stdlib_fallback and not ensure_str:
+                return result.encode("utf-8")
             if ensure_str and isinstance(result, bytes):
                 return result.decode("utf-8")
             return result
@@ -616,14 +622,13 @@ def _get_adapter(
     use_builtin: bool = True,
     config: dict[str, Any] | None = None,
 ) -> JSONAdapter:
-    config = {} if config is None else config
     if backend == "auto" and use_builtin and not config:
         return _DEFAULT_ADAPTER
     try:
-        config_items = tuple(sorted(config.items()))
+        config_items = tuple(sorted(config.items())) if config else ()
         return _create_adapter(backend, use_builtin, config_items)
     except (TypeError, AttributeError):
-        return JSONAdapter(backend=backend, use_builtin=use_builtin, **config)
+        return JSONAdapter(backend=backend, use_builtin=use_builtin, **(config or {}))
 
 
 def dumps(
@@ -646,7 +651,7 @@ def dumps(
     **kwargs: Any,
 ) -> str | bytes:
     """Serialize an object with stdlib-style options. / 使用标准库风格参数序列化对象。"""
-    serializer_config = _extract_serializer_config(kwargs)
+    serializer_config = _extract_serializer_config(kwargs) if kwargs else None
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin, config=serializer_config)
     return adapter.dumps(
         obj,
@@ -686,7 +691,7 @@ def dump(
     **kwargs: Any,
 ) -> None:
     """Serialize an object to a stream. / 将对象序列化至流。"""
-    serializer_config = _extract_serializer_config(kwargs)
+    serializer_config = _extract_serializer_config(kwargs) if kwargs else None
     adapter = _get_adapter(backend=backend, use_builtin=use_builtin, config=serializer_config)
     adapter.dump(
         obj,
