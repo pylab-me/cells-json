@@ -24,7 +24,7 @@ import json
 from cells import json
 ```
 
-Users should not need to learn backend differences to obtain performance for ordinary calls. This is a product direction, not a claim of complete stdlib compatibility; the explicit backend constraints in Section 3 still apply.
+Users should not need to learn backend differences to obtain performance for ordinary calls. This is a product direction, not a claim of complete stdlib compatibility; the explicit backend constraints in Section 4 still apply.
 
 | Component | Responsibility |
 |---|---|
@@ -35,17 +35,7 @@ Users should not need to learn backend differences to obtain performance for ord
 | _dependencies.py | Third-party availability flags and module references only |
 | Benchmark | Measure real public API value, not just auxiliary backend performance |
 
-### 1.2 Engineering principles carried forward from the original v0.4.0 handoff
-
-**High-performance Python means making the interpreter do less work, not making Python code more elaborate. Avoid traversal and copying whenever possible; defer diagnostics to failure; eliminate redundant computation rather than accelerate it.**
-
-- Prefer native C/Rust functions and existing Type Cache/Handler mechanisms.
-- Choose the backend and policy once at the entry point. Avoid repeated type checks or policy dispatch at every node, unnecessary Python object materialization, and work on the normal path for rare exceptional cases.
-- Fewer functions do not necessarily mean faster execution. Do not introduce a generic Visitor, Policy Cache, Fast Path Framework or complex runtime controller without demonstrated benefit. Do not revive the rejected general-purpose `_convert_tree()` traversal.
-- JSONAdapter must not become a second Python JSON encoder or decoder. Never choose a backend by catching an encoding failure and retrying; never silently discard meaningful parameters or re-execute user callbacks.
-- Do not change a business contract or impose user restrictions merely to pass tests. A proposed additional **release-process restriction** must have at least four clear, independent practical benefits; this is not authorization to impose new runtime checks or hard performance gates.
-
-### 1.3 Historical source anchors
+### 1.2 Historical source anchors
 
 These identify the original handoff and experiments, not the baseline to check out for new measurements.
 
@@ -60,7 +50,41 @@ These identify the original handoff and experiments, not the baseline to check o
 
 Before any authorized work, re-read the actual PR HEAD, source and workflow; never overwrite newer maintainer commits or infer current behavior from an old conversation.
 
-## 2. Evidence ledger
+## 2. Engineering Principles
+
+The following optimization principles have been established through multiple rounds of actual benchmarking in this project. They are standing engineering requirements, not merely a summary of the v0.4.0 experiments.
+
+**The essence of high-performance Python is not to write more complex or elaborate Python code, but to minimize the work performed by the Python interpreter.**
+
+**Do not traverse when traversal can be avoided; do not copy when copying can be avoided; if computation can be deferred until an exception occurs, do not perform it on the normal execution path.**
+
+**Stop trying to make redundant computation more efficient. Eliminate redundant computation altogether.**
+
+Specific requirements:
+
+- Prefer native C/Rust capabilities.
+- Prefer existing functions, Type Cache and Handler mechanisms.
+- Select the backend and policy at the entry point whenever possible.
+- Avoid repeated type checks and policy dispatch at every node.
+- Avoid unnecessary Python object materialization.
+- Do not increase the computational cost of frequent normal execution paths to accommodate extremely rare exceptional cases.
+- Do not mistake fewer functions for higher execution efficiency.
+- Do not introduce new generic Visitors, Policy Caches or complex runtime controllers unless benchmarks demonstrate an actual benefit.
+- Do not reintroduce the generic `_convert_tree()` traversal structure, which previous experiments showed to have insufficient benefit.
+- Do not change business contracts or impose usage restrictions that the user did not request merely to make tests pass.
+
+Any additional restriction on the release process must provide more than three (i.e., at least four) clear, independent practical benefits. Otherwise, it must not be introduced.
+
+This requirement must not be interpreted more broadly as a requirement to introduce new restrictions or validation gates in runtime code.
+
+### Project-specific implications
+
+- JSONAdapter must not become a second Python JSON encoder or decoder.
+- Do not introduce a generic Fast Path Framework without benchmark-proven benefit.
+- Never select a backend by catching an encoding failure and retrying; never silently discard meaningful parameters or re-execute user callbacks.
+- Do not introduce arbitrary hard performance gates.
+
+## 3. Evidence ledger
 
 All linked runs below were checked against GitHub Actions; historical experiments are not measurements of the final v0.4.0 tag. Throughput is operations per second; peak memory is Python-traced allocation, not process RSS or total native memory.
 
@@ -77,7 +101,7 @@ All linked runs below were checked against GitHub Actions; historical experiment
 
 Detailed PR journals: [round 1](https://github.com/pylab-me/cells-json/pull/4#issuecomment-7310752202), [round 2](https://github.com/pylab-me/cells-json/pull/4#issuecomment-7310939463), [P0 retention](https://github.com/pylab-me/cells-json/pull/4#issuecomment-7312228047), [P1 scope and compatibility](https://github.com/pylab-me/cells-json/pull/4#issuecomment-7313943011).
 
-## 3. Completed work — do not repeat
+## 4. Completed work — do not repeat
 
 | Item | Decision | Evidence |
 |---|---|---|
@@ -92,7 +116,7 @@ Detailed PR journals: [round 1](https://github.com/pylab-me/cells-json/pull/4#is
 | Decode callbacks | HOLD / unchanged | `parse_float`, `parse_int`, `parse_constant`, `object_hook`, `object_pairs_hook` and custom decoder already available through explicit stdlib backend. No new UniversalDeserializer. |
 | UniversalSerializer cache/handlers | HOLD | Existing type cache and native callback remain; no new abstraction without measured need. |
 
-### 3.1 Accepted runtime contracts and compatibility boundaries
+### 4.1 Accepted runtime contracts and compatibility boundaries
 
 - Public non-finite policies are `non_finite="null"` and `non_finite="error"`. Explicit non_finite takes precedence over allow_nan; allow_nan=False selects error, and allow_nan=True without override selects the stdlib native behavior before encoding, even for an explicitly requested orjson backend. Preserve str/bytes requirements; reject nonzero orjson-only option flags when fallback cannot represent them. Decode grammar follows the actual backend.
 - Native stdlib strict encoding uses allow_nan=False rather than a full pre-validation traversal on its normal dumps path. On failure, reuse recorded callback results for delayed diagnostics; never invoke the user's callback again. The original handoff recorded strict mixed 327.4 -> 1035.1 ops/s (3.16x), strict mixed_builtin 243.3 -> 802.7 ops/s (3.30x), and streaming peak 174.7 -> 5.7 KiB (96.7% reduction; native 5.0 KiB). These belong to the historical strict/streaming experiment, not the final tag.
@@ -101,7 +125,7 @@ Detailed PR journals: [round 1](https://github.com/pylab-me/cells-json/pull/4#is
 - `indent=None/2` uses the native orjson path in auto when available and otherwise applicable; other indentation values select stdlib in auto. Explicit orjson restrictions remain except for the pre-existing allow_nan fallback. Custom separators, custom cls and decoder callbacks are not general auto-fallback triggers. Preserve existing sort_keys, skipkeys and check_circular behavior; do not invent new restrictions. Keep prettify_json on safe_json_dumps.
 - UniversalSerializer.default() remains a single-level conversion callback. Preserve its existing Type Cache and Handler design; no speculative new cache or homogeneous-input pre-scan. If future evidence justifies studying it, distinguish native engine handling, actual conversion and fixed adapter overhead across Decimal, UUID, datetime, Enum, Path, set, dataclass, NumPy, Pandas and custom objects.
 
-### 3.2 Historical product baseline (before P0; reference only)
+### 4.2 Historical product baseline (before P0; reference only)
 
 Source: [benchmark_product.py at 197bf2b](https://github.com/pylab-me/cells-json/blob/197bf2b5f9cf4855335058dd913b59beb9486579/tests/benchmark_product.py). Run 46639184325, docker-runner-LHR-01, Python 3.14.10, orjson 3.13.0, NumPy 2.5.5, Pandas 3.1.2, Linux 6.18.58-x64v3-xanmod1; 229 tests passed. The product harness covers dumps, loads, dump and load. The following source-handoff measurements are preserved to explain why P0 existed, not to require repeating the historical experiment.
 
@@ -122,7 +146,7 @@ Native orjson UTF-8 output is only decoded-content equivalent to ASCII-escaped o
 
 Original bottleneck signals: small default dumps 2.91 us/op vs native orjson str 0.79; small loads 2.12 vs native 0.61 us/op. Unicode long UTF-8 bytes 10584.8 ops/s vs historical 19658.1 and native 20403.3; collision scan was suspected, then isolated in P0. Do not confuse these pre-P0 figures with the final release.
 
-### 3.3 P0 combined experiment (not final tag)
+### 4.3 P0 combined experiment (not final tag)
 
 Round 2 used docker-runner-LHR-01, Python 3.14.10 and orjson 3.13.0. All timed production candidate outputs matched control; 206 ASCII helper cases per tested candidate and collision checks passed. Ratios are within that run, relative to the original PR control `f410090`; combined candidate `1e47c12`.
 
@@ -140,7 +164,7 @@ Unicode records traced peak: 846.9 -> 488.6 KiB; Unicode long: 2216.6 -> 1648.5 
 
 Unresolved noisy measurements: native_types ASCII bytes 7630.0 -> 4852.7 ops/s (control range 4859.1–7823.9; combined 4826.7–7672.0); numeric_tail UTF-8 bytes 6941.4 -> 6099.9 ops/s (5827.9–9266.4 vs 805.0–10254.0). Overlapping ranges suggest environmental variance but do not establish absence of regression. Final-tag benchmark did not cover these scenarios.
 
-## 4. Final v0.4.0 release benchmark and stop decision
+## 5. Final v0.4.0 release benchmark and stop decision
 
 Run 46666769499 used GitHub-hosted Ubuntu, Python 3.14.10, orjson 3.13.0, median of five repeats, matched decoded output. It explicitly selected backend, ensure_ascii=False and compact separators for encoding tests. Streaming used UniversalSerializer.dump to a discarding sink with 20,000 floats. Strict rejection passed for both backends. Baseline strict policy is unavailable; do not calculate a version-to-version strict ratio.
 
@@ -161,7 +185,7 @@ Collision-guard enabled/disabled throughput ratios in the release run: finite 0.
 
 **Stop decision:** retain v0.4.0, accept the known trade-off, do not reopen core optimization for small differences. Streaming must preserve pre-write collision rejection (empty output stream on collision), callback-once behavior, low-memory operation and non-finite semantics. Do not remove validation or replace native encoding just to recover 8.8%. Loop branch/index micro-optimizations were discussed; no reproducible local probe artifact or end-to-end candidate measurement is available to this handoff, so treat those as unverified ideas, not accepted evidence.
 
-## 5. Restart protocol — only with maintainer approval
+## 6. Restart protocol — only with maintainer approval
 
 1. **Use installed distributions, not historical Git worktrees, as the normal release baseline.** Select the latest maintainer-approved published stable version (currently intended to be 0.4.0), resolve and pin it from PyPI with `pip download --no-deps cells-json==<baseline_version>`, then install it into a clean isolated environment. Build and install the candidate wheel into a separate environment using the same Python and pinned backend dependencies; verify distribution version, import location and wheel hash. Use native stdlib and native orjson as additional references in the same environment where semantically comparable. v0.3.3 and earlier control commits are historical evidence, not mandatory reruns. PyPI availability of the intended version was not independently verified during this documentation revision; verify it when running the benchmark. If unavailable, use the verified released wheel for that version, explicitly recording provenance, or stop with a clear blocker. Never silently substitute source code or an unpinned latest package.
 2. Consider selectively porting `tests/benchmark_product.py` and `tests/benchmark_native.py` after review; keep `benchmark_p0.py` and the hardcoded historical SHA workflow historical. A long-term benchmark should accept a published baseline version and a candidate wheel or source ref to build, not require old Git checkouts. No benchmark on every PR; manual/tag only. Do not change release workflows in this handoff.
@@ -169,7 +193,7 @@ Collision-guard enabled/disabled throughput ratios in the release run: finite 0.
 4. For streaming, compare finite and non-finite lists, nested mappings, literal/special null keys, custom callbacks, circular references and text streams. Assert no output on known pre-write collision. Retain copy-on-first-change and avoid whole-output materialization.
 5. Only promote an independently validated candidate with positive ROI and unchanged correctness. If no such candidate emerges, leave the item HOLD. Do not add dependencies, fork Rust/orjson, introduce compatibility constraints, remove existing features or alter Python support without separate maintainer approval.
 
-## 6. Benchmark methodology and execution contract
+## 7. Benchmark methodology and execution contract
 
 Three reference roles remain: native stdlib (benefit of replacing import), native orjson (cost of adaptation), and the installed approved stable cells-json release (incremental product improvement). The current candidate control is a pinned commit or wheel from the current PR, not the old v0.4.0 experimental control.
 
@@ -195,7 +219,7 @@ The original success criteria continue to apply: remove the Python per-character
 
 **Optimize how Python exits JSON encoding, not how Python performs JSON encoding.**
 
-## 7. Repository governance and handoff boundaries
+## 8. Repository governance and handoff boundaries
 
 - No implementation change is authorized by this handoff. Use PR #6 for authorized v0.4.1 follow-up; do not create additional formal PRs without need or approval. Preserve the independent experimental branch history; do not merge it.
 - Keep semantic commit messages and the exact trailer `AI-assisted-by: ChatGPT (GPT-6.2)`. Log every experiment, result, failure and SHA in the PR journal. Never fabricate measurements or present projected numbers as measured results.
