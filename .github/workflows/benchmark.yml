@@ -2,25 +2,18 @@ name: Benchmark
 
 on:
   workflow_dispatch:
-    inputs:
-      baseline:
-        description: 'Baseline ref to compare'
-        type: string
-        default: v0.3.3
   push:
     branches: ['bench/non-finite-roi-20261201']
-    tags: ['v*']
 
 permissions:
   contents: read
 
 jobs:
   benchmark:
-    name: 'BENCH: Non-finite'
+    name: 'BENCH: Native backend overhead'
     runs-on: ubuntu-latest
     env:
       PYTHONUTF8: '1'
-      BASELINE: ${{ inputs.baseline || 'v0.3.3' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,28 +22,23 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - run: python -m pip install orjson pytest numpy
-      - name: Verify deferred callback contract
-        run: python -m pytest tests -q
-      - name: Compare baseline and candidate
+      - run: python -m pip install orjson==3.13.0
+      - name: Compare directly with native backends
         shell: bash
         run: |
-          source=$(git rev-parse --verify --end-of-options "$BASELINE^{commit}")
-          git worktree add --detach "$RUNNER_TEMP/baseline" "$source"
-          printf 'Baseline SHA: %s\nCandidate SHA: %s\n' "$source" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/baseline" --candidate "$GITHUB_WORKSPACE"
-          cat benchmark-non-finite.md >> "$GITHUB_STEP_SUMMARY"
-          git worktree add --detach "$RUNNER_TEMP/pre-fix" 3578509454043c4dafb4e6618298f5b49b073ffc
-          git worktree add --detach "$RUNNER_TEMP/control" 9d0ec5446b2fc05b123df64b5e0b9d26de2a6eb0
-          python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/pre-fix" --candidate "$GITHUB_WORKSPACE" --report benchmark-pre-fix.md
-          cat benchmark-pre-fix.md >> "$GITHUB_STEP_SUMMARY"
-          python tests/benchmark_non_finite.py --baseline "$RUNNER_TEMP/control" --candidate "$GITHUB_WORKSPACE" --report benchmark-deferred.md
-          cat benchmark-deferred.md >> "$GITHUB_STEP_SUMMARY"
+          script="$GITHUB_WORKSPACE/tests/benchmark_native.py"
+          report="$GITHUB_WORKSPACE/benchmark-native.md"
+          printf '# Native backend overhead\n' > "$report"
+          for spec in 'dev:3578509454043c4dafb4e6618298f5b49b073ffc' 'pr:4f8c96dac85fcca4852f86dcd4ab2507ff454dfa' 'round7:0a003acaf485389c2c9bb8fce125b40c13f5b02a' 'historical:v0.3.3'; do
+            label=${spec%%:*}
+            ref=${spec#*:}
+            source="$RUNNER_TEMP/$label"
+            git worktree add --detach "$source" "$ref"
+            (cd "$source" && PYTHONPATH="$source" python "$script" --label "$label ($(git rev-parse HEAD))") | tee -a "$report"
+          done
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
-          name: benchmark-non-finite
-          path: |
-            benchmark-non-finite.md
-            benchmark-pre-fix.md
-            benchmark-deferred.md
+          name: benchmark-native
+          path: benchmark-native.md
           if-no-files-found: error
