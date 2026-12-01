@@ -109,7 +109,9 @@ def _check_null_key_collisions(result: bytes) -> None:
     # @AI: Keep orjson's native path; only parse if at least two null keys
     # might collide. Ordinary values containing null do not trigger parsing.
     # 保留 orjson 原生路径，仅在可能存在重复 null 键时重新解析；普通 null 值不触发解析。
-    if result.count(b'"null":') < 2:
+    # Stop after two matches; find uses a fast substring search. / 找到两处即停止，避免完整计数扫描。
+    first = result.find(b'"null":')
+    if first < 0 or result.find(b'"null":', first + 7) < 0:
         return
 
     def check_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -120,80 +122,116 @@ def _check_null_key_collisions(result: bytes) -> None:
     json.loads(result, object_pairs_hook=check_pairs)
 
 
+# Strict validation / 严格数值校验
+
+def _format_validation_path(path: tuple) -> str:
+    """Render a linked path only on failure. / 仅在发生异常时构造路径字符串。"""
+    segments = []
+    while path:
+        parent, key, is_index = path
+        segments.append((key, is_index))
+        path = parent
+    result = "$"
+    for key, is_index in reversed(segments):
+        result = f"{result}[{key}]" if is_index else _policy_path(result, key)
+    return result
+
+
 def _orjson_error_validator(option: int, skipkeys: bool):
-    """Validate native values without substituting another encoder for orjson. / 校验原生值，不以其他编码器替代 orjson。"""
-    paths: dict[int, str] = {}
+    """Validate without replacing native encoding. / 不替换原生编码，仅校验数值。"""
+    paths: dict[int, tuple] = {}
     seen: set[int] = set()
     passthrough = bool(option & orjson.OPT_PASSTHROUGH_SUBCLASS)
     non_str_keys = bool(option & orjson.OPT_NON_STR_KEYS)
+    np = _serializer_module.np if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY else None
 
-    def visit(obj: Any, path: str = "$") -> None:
-        # 1. Native scalar handling / 原生标量处理
+    def visit_sequence(obj: Any, path: tuple) -> None:
+        """Avoid recursive calls and path allocation for finite primitives. / 有限原生标量无需递归调用及路径分配。"""
+        for index, value in enumerate(obj):
+            kind = type(value)
+            if kind is float:
+                if not math.isfinite(value):
+                    raise _non_finite_error(value, _format_validation_path((path, index, True)))
+            elif value is not None and kind not in (str, int, bool):
+                visit(value, (path, index, True))
+
+    def visit_mapping(obj: dict, path: tuple) -> None:
+        """Validate retained members and native numeric keys. / 校验保留成员及原生数值键。"""
+        for key, value in obj.items():
+            if type(key) is not str:
+                if skipkeys and not _is_json_basic_key(key):
+                    continue
+                if non_str_keys and (
+                    isinstance(key, float) and not math.isfinite(key)
+                    or isinstance(key, Enum) and type(key.value) is float
+                    and not math.isfinite(key.value)
+                ):
+                    raise _non_finite_error(
+                        key, _format_validation_path((path, key, False)), key=True
+                    )
+            visit(value, (path, key, False))
+
+    def visit(obj: Any, path: tuple = ()) -> None:
+        # 1. Native scalars / 原生标量
         kind = type(obj)
-        if isinstance(obj, float) and (kind is float or not passthrough):
-            if not math.isfinite(obj):
-                raise _non_finite_error(obj, path)
-            return
         if obj is None or kind in (str, int, bool):
             return
-        # 2. NumPy native path: inspect values without replacing arrays.
-        # NumPy 原生路径：检查数值，不将数组替换为 Python 列表。
-        if _serializer_module.HAS_NUMPY and option & orjson.OPT_SERIALIZE_NUMPY:
-            np = _serializer_module.np
-            if kind in (np.float16, np.float32, np.float64):
-                if not np.isfinite(obj):
-                    raise _non_finite_error(obj, path)
-                return
-            if (
-                kind is np.ndarray and obj.flags.c_contiguous and obj.dtype.isnative
-                and obj.ndim > 0 and obj.dtype.kind == "f" and obj.dtype.itemsize in (2, 4, 8)
-            ):
-                bad = ~np.isfinite(obj)
-                if bad.any():
-                    index = np.unravel_index(int(bad.argmax()), obj.shape)
-                    value_path = path + "".join(f"[{i}]" for i in index)
-                    raise _non_finite_error(obj[index], value_path)
-                return
-        # 3. Native enum/container/dataclass dispatch / 原生枚举、容器和数据类分派
-        if isinstance(obj, Enum):
-            visit(obj.value, path)
+        if kind is float or isinstance(obj, float) and not passthrough:
+            if not math.isfinite(obj):
+                raise _non_finite_error(obj, _format_validation_path(path))
             return
-        mapping = isinstance(obj, dict) and (kind is dict or not passthrough)
-        sequence = kind is tuple or isinstance(obj, list) and (kind is list or not passthrough)
-        dataclass = (
-            is_dataclass(obj) and not isinstance(obj, type)
-            and not option & orjson.OPT_PASSTHROUGH_DATACLASS
-        )
-        # Record the path for objects deferred to the encoder callback.
-        # 记录交由编码器 default 回调处理的对象路径。
+
+        # 2. Native containers bypass expensive type introspection.
+        # 原生容器跳过不必要的类型检查。
+        mapping = kind is dict
+        sequence = kind in (list, tuple)
+        dataclass = False
+        if not (mapping or sequence):
+            # NumPy values retain their original representation. / 保留 NumPy 原始表示。
+            if np is not None:
+                if kind in (np.float16, np.float32, np.float64):
+                    if not np.isfinite(obj):
+                        raise _non_finite_error(obj, _format_validation_path(path))
+                    return
+                if (
+                    kind is np.ndarray and obj.flags.c_contiguous and obj.dtype.isnative
+                    and obj.ndim > 0 and obj.dtype.kind == "f" and obj.dtype.itemsize in (2, 4, 8)
+                ):
+                    bad = ~np.isfinite(obj)
+                    if bad.any():
+                        index = np.unravel_index(int(bad.argmax()), obj.shape)
+                        value_path = _format_validation_path(path) + "".join(f"[{i}]" for i in index)
+                        raise _non_finite_error(obj[index], value_path)
+                    return
+            if isinstance(obj, Enum):
+                visit(obj.value, path)
+                return
+            mapping = isinstance(obj, dict) and not passthrough
+            sequence = isinstance(obj, list) and not passthrough
+            dataclass = (
+                is_dataclass(obj) and not isinstance(obj, type)
+                and not option & orjson.OPT_PASSTHROUGH_DATACLASS
+            )
+
+        # 3. Defer unsupported objects to the actual encoder callback.
+        # 不支持的对象交由实际编码器回调处理。
         if not (mapping or sequence or dataclass):
             paths.setdefault(id(obj), path)
             return
-        # 4. Active ancestry: distinguish cycles from shared references.
-        # 当前递归路径：区分循环引用与共享引用。
+
+        # 4. Active ancestry and container dispatch / 当前递归路径及容器分派
         identity = id(obj)
         if identity in seen:
-            raise CircularReferenceError(obj, path)
+            raise CircularReferenceError(obj, _format_validation_path(path))
         seen.add(identity)
         try:
             if mapping:
-                for key, value in obj.items():
-                    if skipkeys and not _is_json_basic_key(key):
-                        continue
-                    child_path = _policy_path(path, key)
-                    if non_str_keys and (
-                        isinstance(key, float) and not math.isfinite(key)
-                        or isinstance(key, Enum) and type(key.value) is float
-                        and not math.isfinite(key.value)
-                    ):
-                        raise _non_finite_error(key, child_path, key=True)
-                    visit(value, child_path)
+                visit_mapping(obj, path)
             elif sequence:
-                for index, value in enumerate(obj):
-                    visit(value, f"{path}[{index}]")
+                visit_sequence(obj, path)
             else:
                 for field in fields(obj):
-                    visit(getattr(obj, field.name), _policy_path(path, field.name))
+                    visit(getattr(obj, field.name), (path, field.name, False))
         finally:
             seen.remove(identity)
 
@@ -394,7 +432,7 @@ class JSONAdapter:
                 if skipkeys:
                     converted = _filter_unsupported_keys(converted)
                 try:
-                    visit(converted, paths.get(id(value), "$"))
+                    visit(converted, paths.get(id(value), ()))
                 except JSONEncodeError as exc:
                     failure = exc
                     raise
