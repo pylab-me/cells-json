@@ -287,7 +287,7 @@ def _non_finite_error(obj: Any, path: str, *, key: bool = False) -> JSONEncodeEr
 
 # Independent normalization path / 独立 null 归一化路径
 
-def _normalize_null(obj: Any, default: Callable[[Any], Any], seen: set[int], skipkeys: bool) -> Any:
+def _normalize_null(obj: Any, default: Callable[[Any], Any] | None, seen: set[int] | None, skipkeys: bool) -> Any:
     """Normalize values and numeric keys without strict-mode or recursive-mode branches.
     归一化数值及数值键，不执行严格模式或显式递归模式的分支。
     """
@@ -301,6 +301,12 @@ def _normalize_null(obj: Any, default: Callable[[Any], Any], seen: set[int], ski
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
 
+    # The native encoder owns unsupported types when no eager callback is supplied.
+    # 未指定前置回调时，由原生编码器处理非原生类型。
+    if default is None and not isinstance(obj, (dict, list, tuple)):
+        return obj
+    if seen is None:
+        seen = set()
     identity = id(obj)
     if identity in seen:
         raise JSONEncodeError(obj, "Circular reference detected at $")
@@ -514,6 +520,7 @@ def _prepare_stdlib_encoding(
     fail_on_circular: bool = False,
     cls: Any = None,
     default: Any = None,
+    _defer_default: bool = False,
     **kwargs: Any,
 ) -> tuple[json.JSONEncoder, Any]:
     """Resolve the encoder and prepare input once for dump/dumps. / 选择实际编码器，为 dump/dumps 共用一次输入转换。"""
@@ -528,7 +535,21 @@ def _prepare_stdlib_encoding(
             obj, encoder.default, policy, set(), encoder.skipkeys, fail_on_circular
         )
     elif policy == "null":
-        obj = _normalize_null(obj, encoder.default, set(), encoder.skipkeys)
+        if _defer_default and encoder_type is json.JSONEncoder and encoder.check_circular:
+            # Policy-only prepass: preserve unsupported objects for native default dispatch.
+            # 前置遍历仅处理策略，非原生对象保留给原生编码器回调。
+            effective_default = encoder.default
+            skipkeys = encoder.skipkeys
+
+            def normalized_default(value: Any) -> Any:
+                # Normalize actual callback results without invoking default again.
+                # 归一化真实回调结果，不在此处重复调用 default。
+                return _normalize_null(effective_default(value), None, None, skipkeys)
+
+            obj = _normalize_null(obj, None, None, skipkeys)
+            encoder.default = normalized_default
+        else:
+            obj = _normalize_null(obj, encoder.default, set(), encoder.skipkeys)
     elif policy == "error":
         obj = _convert_strict(obj, encoder.default, set(), encoder.skipkeys)
     return encoder, obj
@@ -537,7 +558,7 @@ def _prepare_stdlib_encoding(
 def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
     """Encode the prepared object using the selected JSONEncoder. / 使用所选 JSONEncoder 编码已准备的对象。"""
     try:
-        encoder, converted = _prepare_stdlib_encoding(obj, **kwargs)
+        encoder, converted = _prepare_stdlib_encoding(obj, _defer_default=True, **kwargs)
         return encoder.encode(converted)
     except JSONEncodeError:
         raise

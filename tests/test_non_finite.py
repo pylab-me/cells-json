@@ -413,3 +413,60 @@ def test_independent_recursive_and_native_paths():
     assert math.isnan(stdlib_json.loads(serializer.dumps(NAN, allow_nan=True)))
     with pytest.raises(JSONEncodeError, match=r"\$\.a\[1\]"):
         serializer.dumps({"a": [0, NAN]}, non_finite="error")
+
+
+
+def test_deferred_stdlib_default_keeps_native_dispatch_and_nested_policy():
+    """Native callback results may themselves contain unsupported objects. / 原生回调结果也可能含非原生对象。"""
+    first, second = object(), object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        if value is first:
+            return {"nested": [NAN, second], NAN: INF}
+        assert value is second
+        return Decimal("NaN")
+
+    def callback(value):
+        if isinstance(value, Decimal):
+            calls.append(value)
+            return float(value)
+        return convert(value)
+
+    data = [{"item": first}, {"item": first}]
+    result = stdlib_json.loads(dumps(data, backend="json", default=callback))
+    assert result == [{"item": {"nested": [None, None], "null": None}}] * 2
+    assert calls[0] is first and calls[1] is second
+    assert isinstance(calls[2], Decimal)
+    assert calls[3] is first and calls[4] is second
+    assert isinstance(calls[5], Decimal)
+    assert len(calls) == 6
+    assert data[0]["item"] is first
+
+
+def test_deferred_stdlib_default_rejects_collisions_and_cycles():
+    """Callback-produced conflicts and cycles remain errors. / 回调产生的键冲突与循环仍应报错。"""
+    marker = object()
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps(marker, backend="json", default=lambda _: {NAN: 1, "null": 2})
+    with pytest.raises(JSONEncodeError):
+        dumps(marker, backend="json", default=lambda _: {"cycle": marker})
+    with pytest.raises(JSONEncodeError):
+        dumps(marker, backend="json", default=lambda _: marker)
+
+
+def test_deferred_stdlib_default_skips_discarded_members():
+    """Skipped keys must not invoke a callback. / 跳过的键不能触发回调。"""
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {(1, 2): object(), "ok": INF}
+
+    data = {(2, 3): marker, "retained": marker}
+    assert stdlib_json.loads(dumps(
+        data, backend="json", default=convert, skipkeys=True
+    )) == {"retained": {"ok": None}}
+    assert calls == [marker]
