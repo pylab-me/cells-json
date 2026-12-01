@@ -144,10 +144,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Python 3.9 binaries are available for Ubuntu 24.04, not 26.04.
-          # Ubuntu 24.04 提供 Python 3.9 构建，26.04 不提供。
-          - os: ubuntu-24.04
-            python: '3.9'
+          # Test the minimum supported Python on the current runner.
+          # 在当前 Runner 上验证最低支持的 Python 版本。
+          - os: ubuntu-latest
+            python: '3.10'
           - os: windows-latest
             python: '3.14'
     runs-on: ${{ matrix.os }}

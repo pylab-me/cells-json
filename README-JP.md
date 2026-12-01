@@ -23,7 +23,7 @@ python -m pip install cells-json
 
 `orjson` は必須の依存パッケージです。NumPy と pandas は個別にインストールすると、対応する型変換が有効になります。
 
-**Python 3.9 以降**が必要です。CI は Linux（3.9 と 3.14）および Windows（3.14）でインストール済み Wheel を検証します。
+**Python 3.10 以降**が必要です。CI は Linux（3.10 と 3.14）および Windows（3.14）でインストール済み Wheel を検証します。
 
 ## クイックスタート
 
