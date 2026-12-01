@@ -205,13 +205,7 @@ class UniversalSerializer:
         字典键字符串化；循环引用遵循 fail_on_circular；非有限值仍保留为
         Python float，由 dump/dumps 应用输出策略。
         """
-        return _convert_tree(
-            obj,
-            self.default,
-            "native",
-            recursive=True,
-            fail_on_circular=self._fail_on_circular,
-        )
+        return _convert_recursive(obj, self.default, "native", set(), False, self._fail_on_circular)
 
     def dumps(
         self,
@@ -291,159 +285,162 @@ def _non_finite_error(obj: Any, path: str, *, key: bool = False) -> JSONEncodeEr
     return JSONEncodeError(obj, f"non-finite float {kind} at {path}: {obj!r}")
 
 
-def _convert_float(value: float, policy: _EncodingPolicy, path: str) -> float | None:
-    """Apply encoding policy to a float value, not its enclosing object. / 仅对浮点值应用编码策略，不改变其所属对象的类型转换规则。"""
-    if policy == "native" or math.isfinite(value):
-        return value
-    if policy == "error":
-        raise _non_finite_error(value, path)
-    return None
+# Independent normalization path / 独立 null 归一化路径
 
-
-def _convert_key(key: Any, policy: _EncodingPolicy, path: str, recursive: bool) -> Any:
-    """Check the original key before stringification. / 字符串化前检查原始键。"""
-    if isinstance(key, float) and not math.isfinite(key):
-        if policy == "error":
-            raise _non_finite_error(key, path, key=True)
-        if policy == "null":
-            return "null" if recursive else None
-    return str(key) if recursive else key
-
-
-# Container conversion / 容器转换
-
-def _convert_mapping(
-    obj: dict,
-    convert: Callable[[Any, str], Any],
-    policy: _EncodingPolicy,
-    path: str,
-    *,
-    recursive: bool,
-    skipkeys: bool,
-) -> dict:
-    """Filter keys, resolve key policy, then convert retained values. / 先过滤键，再处理键策略，最后转换保留成员的值。"""
-    result = {}
-    null_key_present = False
-    changed = False
-    error_mode = policy == "error"
-    null_mode = policy == "null"
-    for key, value in obj.items():
-        # @AI: Ordinary string keys need neither conversion nor type filtering.
-        # 普通字符串键无需转换或类型过滤。
-        if type(key) is str:
-            new_key = key
-            child_path = _policy_path(path, key) if error_mode else path
-        else:
-            # A skipped key must never trigger value conversion or validation.
-            # 被跳过的键不得触发对应值的转换或校验。
-            if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
-                changed = True
-                continue
-            child_path = _policy_path(path, key) if error_mode else path
-            new_key = _convert_key(key, policy, child_path, recursive)
-
-        # JSON keys are strings; None and "null" share the same encoded key.
-        # JSON 对象键为字符串；None 与 "null" 的编码键相同。
-        if null_mode and (new_key is None or isinstance(new_key, str) and new_key == "null"):
-            if null_key_present:
-                raise JSONEncodeError(key, f"non-finite/null dict key collision at {path}")
-            null_key_present = True
-
-        child = convert(value, child_path)
-        result[new_key] = child
-        changed |= new_key is not key or child is not value
-    return result if changed else obj
-
-
-def _convert_sequence(
-    obj: list | tuple | set,
-    convert: Callable[[Any, str], Any],
-    policy: _EncodingPolicy,
-    path: str,
-    *,
-    recursive: bool,
-) -> list | tuple:
-    """Convert sequences with copy-on-first-change. / 序列仅在首次发生变化时复制。"""
-    error_mode = policy == "error"
-    native_mode = policy == "native"
-    result = [] if recursive else None
-    for index, item in enumerate(obj):
-        # @AI: Exact primitive types can bypass recursive dispatch.
-        # 精确匹配的原生标量可跳过递归分派。
-        kind = type(item)
-        if kind is float:
-            if native_mode or math.isfinite(item):
-                child = item
-            elif error_mode:
-                raise _non_finite_error(item, f"{path}[{index}]")
-            else:
-                child = None
-        elif item is None or kind in (str, int, bool):
-            child = item
-        else:
-            child = convert(item, f"{path}[{index}]" if error_mode else path)
-
-        if result is None:
-            if child is item:
-                continue
-            result = list(obj[:index])
-        result.append(child)
-
-    if result is None:
+def _normalize_null(obj: Any, default: Callable[[Any], Any], seen: set[int], skipkeys: bool) -> Any:
+    """Normalize values and numeric keys without strict-mode or recursive-mode branches.
+    归一化数值及数值键，不执行严格模式或显式递归模式的分支。
+    """
+    if obj is None or isinstance(obj, (str, int, bool)):
         return obj
-    if recursive or isinstance(obj, list):
-        return result
-    return tuple(result)
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+
+    identity = id(obj)
+    if identity in seen:
+        raise JSONEncodeError(obj, "Circular reference detected at $")
+    seen.add(identity)
+    try:
+        if isinstance(obj, dict):
+            result = {}
+            null_key_present = False
+            changed = False
+            for key, value in obj.items():
+                if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
+                    changed = True
+                    continue
+                new_key = None if isinstance(key, float) and not math.isfinite(key) else key
+                # Distinct Python keys may encode to the same JSON null key.
+                # 不同 Python 键可能编码为同一个 JSON null 键。
+                if new_key is None or isinstance(new_key, str) and new_key == "null":
+                    if null_key_present:
+                        raise JSONEncodeError(key, "non-finite/null dict key collision at $")
+                    null_key_present = True
+                child = _normalize_null(value, default, seen, skipkeys)
+                result[new_key] = child
+                changed |= child is not value or new_key is not key
+            return result if changed else obj
+
+        if isinstance(obj, (list, tuple)):
+            result = [_normalize_null(item, default, seen, skipkeys) for item in obj]
+            if all(a is b for a, b in zip(obj, result)):
+                return obj
+            return result if isinstance(obj, list) else tuple(result)
+
+        return _normalize_null(default(obj), default, seen, skipkeys)
+    finally:
+        seen.remove(identity)
 
 
+# Independent strict path / 独立 error 校验路径
 
-# Traversal and dispatch / 遍历与分派
-
-def _convert_tree(
-    obj: Any,
-    default: Callable[[Any], Any],
-    policy: _EncodingPolicy,
-    *,
-    recursive: bool = False,
-    skipkeys: bool = False,
-    fail_on_circular: bool = False,
+def _convert_strict(
+    obj: Any, default: Callable[[Any], Any], seen: set[int], skipkeys: bool, path: str = "$",
 ) -> Any:
-    """Walk one tree with call-local cycle state and the effective default callback. / 使用调用级循环状态和有效 default 回调遍历对象树。"""
-    seen: set[int] = set()
+    """Reject non-finite values and keys with their paths. / 拒绝非有限值及键，并报告路径。"""
+    if obj is None or isinstance(obj, (str, int, bool)):
+        return obj
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            raise _non_finite_error(obj, path)
+        return obj
 
-    def visit(value: Any, path: str) -> Any:
-        # 1. Scalar values / 标量值
-        if value is None or isinstance(value, (str, int, bool)):
-            return value
-        if isinstance(value, float):
-            return _convert_float(value, policy, path)
+    identity = id(obj)
+    if identity in seen:
+        raise JSONEncodeError(obj, f"Circular reference detected at {path}")
+    seen.add(identity)
+    try:
+        if isinstance(obj, dict):
+            result = {}
+            changed = False
+            for key, value in obj.items():
+                if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
+                    changed = True
+                    continue
+                child_path = _policy_path(path, key)
+                if isinstance(key, float) and not math.isfinite(key):
+                    raise _non_finite_error(key, child_path, key=True)
+                child = _convert_strict(value, default, seen, skipkeys, child_path)
+                result[key] = child
+                changed |= child is not value
+            return result if changed else obj
 
-        # 2. Active ancestry / 当前递归路径，包含自定义对象
-        identity = id(value)
-        if identity in seen:
-            if fail_on_circular:
-                raise CircularReferenceError(value, path)
-            if recursive:
-                return f"<CircularReference {type(value).__name__}>"
-            raise JSONEncodeError(value, f"Circular reference detected at {path}")
+        if isinstance(obj, (list, tuple)):
+            result = [
+                _convert_strict(item, default, seen, skipkeys, f"{path}[{index}]")
+                for index, item in enumerate(obj)
+            ]
+            if all(a is b for a, b in zip(obj, result)):
+                return obj
+            return result if isinstance(obj, list) else tuple(result)
 
-        seen.add(identity)
-        try:
-            # 3. Container dispatch / 容器分派
-            if isinstance(value, dict):
-                return _convert_mapping(
-                    value, visit, policy, path, recursive=recursive, skipkeys=skipkeys
+        return _convert_strict(default(obj), default, seen, skipkeys, path)
+    finally:
+        seen.remove(identity)
+
+
+# Explicit recursive conversion / 显式递归转换
+
+def _convert_recursive(
+    obj: Any, default: Callable[[Any], Any], policy: _EncodingPolicy,
+    seen: set[int], skipkeys: bool, fail_on_circular: bool, path: str = "$",
+) -> Any:
+    """Convert keys and containers for the safe API; retain its cycle semantics.
+    为安全接口转换键及容器，保留循环引用语义。
+    """
+    if obj is None or isinstance(obj, (str, int, bool)):
+        return obj
+    if isinstance(obj, float):
+        if policy == "native" or math.isfinite(obj):
+            return obj
+        if policy == "error":
+            raise _non_finite_error(obj, path)
+        return None
+
+    identity = id(obj)
+    if identity in seen:
+        if fail_on_circular:
+            raise CircularReferenceError(obj, path)
+        return f"<CircularReference {type(obj).__name__}>"
+
+    seen.add(identity)
+    try:
+        if isinstance(obj, dict):
+            result = {}
+            null_key_present = False
+            for key, value in obj.items():
+                if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
+                    continue
+                child_path = _policy_path(path, key) if policy == "error" else path
+                if isinstance(key, float) and not math.isfinite(key):
+                    if policy == "error":
+                        raise _non_finite_error(key, child_path, key=True)
+                    new_key = "null" if policy == "null" else str(key)
+                else:
+                    new_key = key if type(key) is str else str(key)
+                if policy == "null" and new_key == "null":
+                    if null_key_present:
+                        raise JSONEncodeError(key, f"non-finite/null dict key collision at {path}")
+                    null_key_present = True
+                result[new_key] = _convert_recursive(
+                    value, default, policy, seen, skipkeys, fail_on_circular, child_path
                 )
-            if isinstance(value, (list, tuple)) or recursive and isinstance(value, set):
-                return _convert_sequence(value, visit, policy, path, recursive=recursive)
+            return result
 
-            # 4. Unsupported types: delegate to the effective default callback.
-            # 不支持的类型交由有效 default 回调转换，并继续检查转换结果。
-            return visit(default(value), path)
-        finally:
-            seen.remove(identity)
+        if isinstance(obj, (list, tuple, set)):
+            return [
+                _convert_recursive(
+                    item, default, policy, seen, skipkeys, fail_on_circular,
+                    f"{path}[{index}]" if policy == "error" else path,
+                )
+                for index, item in enumerate(obj)
+            ]
 
-    return visit(obj, "$")
+        return _convert_recursive(
+            default(obj), default, policy, seen, skipkeys, fail_on_circular, path
+        )
+    finally:
+        seen.remove(identity)
 
 
 # Standard-library encoding boundary / 标准库编码边界
@@ -464,15 +461,16 @@ def _prepare_stdlib_encoding(
     if default is None and encoder_type is json.JSONEncoder:
         default = fallback
     encoder = encoder_type(allow_nan=policy == "native", default=default, **kwargs)
-    if policy != "native" or recursive:
-        obj = _convert_tree(
-            obj,
-            encoder.default,
-            policy,
-            recursive=recursive,
-            skipkeys=encoder.skipkeys,
-            fail_on_circular=fail_on_circular,
+    # Select the execution path once, before entering the object tree.
+    # 进入对象树之前一次性选择执行路径。
+    if recursive:
+        obj = _convert_recursive(
+            obj, encoder.default, policy, set(), encoder.skipkeys, fail_on_circular
         )
+    elif policy == "null":
+        obj = _normalize_null(obj, encoder.default, set(), encoder.skipkeys)
+    elif policy == "error":
+        obj = _convert_strict(obj, encoder.default, set(), encoder.skipkeys)
     return encoder, obj
 
 
