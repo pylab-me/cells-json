@@ -53,12 +53,13 @@ def report(label):
     data = {
         "finite": ({"values": [i / 10 for i in range(2000)]}, None),
         "mixed": ([{"id": i, "amount": Decimal("12.30"), "label": "中文"} for i in range(500)], float),
+        "mixed_builtin": ([{"id": i, "amount": Decimal("12.30"), "label": "中文"} for i in range(500)], float),
         "non_finite": ({"values": [float("nan"), float("inf"), -float("inf")] * 500}, None),
         "large": ({"values": [i / 10 for i in range(20000)]}, None),
     }
     print(f"\n## {label} — cells-json {cells_json.__VERSION__}")
     print(f"Python {platform.python_version()}; orjson {orjson.__version__}; {platform.platform()}")
-    print("Same workload, explicit equivalent callback (float for Decimal), compact separators, UTF-8, identical result type. orjson native options match adapter built-ins.")
+    print("Same input/options/output type. mixed uses explicit float callback; mixed_builtin uses wrapper built-in Decimal conversion against native default=float.")
     print("5 alternating paired timing repeats; 100 calls (10 large/stream); Python-traced memory only.")
     print("Strict finite: native json allow_nan=False. orjson has no native strict rejection; stdlib has no native null normalization for raw non-finite inputs. Inapplicable native comparisons are n/a.")
     print("\n| Backend | Workload | Policy | Native ops/s | Wrapper ops/s | Wrapper/native | Native KiB | Wrapper KiB |")
@@ -76,7 +77,7 @@ def report(label):
                 if policy == "error" and (not supports or name == "non_finite"):
                     continue
                 opts = {"backend": backend, "ensure_ascii": False, "separators": (",", ":")}
-                if callback is not None:
+                if callback is not None and name != "mixed_builtin":
                     opts["default"] = callback
                 if backend == "orjson":
                     opts["ensure_str"] = False

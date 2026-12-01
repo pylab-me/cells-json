@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: 'BENCH: Native backend overhead'
+    name: 'BENCH: Final native acceptance'
     runs-on: ubuntu-latest
     env:
       PYTHONUTF8: '1'
@@ -22,14 +22,16 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - run: python -m pip install orjson==3.13.0
+      - run: python -m pip install orjson==3.13.0 pytest numpy
+      - name: Cross-path acceptance before benchmark
+        run: python -m pytest tests -q
       - name: Compare directly with native backends
         shell: bash
         run: |
           script="$GITHUB_WORKSPACE/tests/benchmark_native.py"
           report="$GITHUB_WORKSPACE/benchmark-native.md"
           printf '# Native backend overhead\n' > "$report"
-          for spec in 'dev:3578509454043c4dafb4e6618298f5b49b073ffc' 'pr:4f8c96dac85fcca4852f86dcd4ab2507ff454dfa' 'round7:0a003acaf485389c2c9bb8fce125b40c13f5b02a' 'historical:v0.3.3'; do
+          for spec in 'historical:v0.3.3' 'dev:3578509454043c4dafb4e6618298f5b49b073ffc' 'control:4f8c96dac85fcca4852f86dcd4ab2507ff454dfa' 'candidate:89021a91258bc6e881b0d979f8bea2a50cf96214'; do
             label=${spec%%:*}
             ref=${spec#*:}
             source="$RUNNER_TEMP/$label"

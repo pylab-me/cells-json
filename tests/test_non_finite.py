@@ -96,11 +96,11 @@ def test_allow_nan_compatibility(backend):
     assert stdlib_json.loads(dumps(NAN, backend=backend)) is None
     with pytest.raises(JSONEncodeError):
         dumps(NAN, backend=backend, allow_nan=False)
-    native = stdlib_json.loads(dumps(NAN, backend=backend, allow_nan=True))
     if backend == "json":
-        assert math.isnan(native)
+        assert math.isnan(stdlib_json.loads(dumps(NAN, backend=backend, allow_nan=True)))
     else:
-        assert native is None
+        with pytest.raises(JSONEncodeError, match="allow_nan=True"):
+            dumps(NAN, backend=backend, allow_nan=True)
     assert dumps(NAN, backend=backend, allow_nan=True, non_finite="null") == "null"
     with pytest.raises(JSONEncodeError):
         JSONAdapter(backend=backend).dumps(NAN, allow_nan=False)
@@ -385,3 +385,95 @@ def test_mapping_copy_preserves_skips_and_normalized_keys():
     assert list(stdlib_json.loads(output).items()) == [
         ("first", 1.2), ("null", 2), ("last", 3),
     ]
+
+
+
+# Cross-path acceptance matrix. / 跨后端与入口验收矩阵。
+@pytest.mark.parametrize("entry", ["json.dumps", "json.dump", "orjson.dumps", "orjson.dump", "safe"])
+@pytest.mark.parametrize("policy", ["null", "error", "allow_true", "allow_false"])
+@pytest.mark.parametrize("case", ["collision", "float_key", "decimal", "set", "callback", "literal"])
+def test_non_finite_cross_path_matrix(entry, policy, case):
+    calls = []
+    marker = object()
+
+    def convert(value):
+        calls.append(value)
+        return {"v": NAN}
+
+    data, expected = {
+        "collision": ({None: 1, "null": 2}, None),
+        "float_key": ({NAN: 1}, {"null": 1}),
+        "decimal": ({"v": Decimal("NaN")}, {"v": None}),
+        "set": ({"v": {NAN}}, {"v": [None]}),
+        "callback": (marker, {"v": None}),
+        "literal": ({"NaN": "Infinity", "-Infinity": "NaN", "v": 'escaped "NaN"'}, {"NaN": "Infinity", "-Infinity": "NaN", "v": 'escaped "NaN"'}),
+    }[case]
+    options = {
+        "null": {"non_finite": "null"},
+        "error": {"non_finite": "error"},
+        "allow_true": {"allow_nan": True},
+        "allow_false": {"allow_nan": False},
+    }[policy]
+    if case == "callback":
+        options["default"] = convert
+
+    def encode():
+        if entry == "safe":
+            return safe_json_dumps(data, **options)
+        backend, method = entry.split(".")
+        if method == "dumps":
+            return dumps(data, backend=backend, **options)
+        stream = io.StringIO()
+        dump(data, stream, backend=backend, **options)
+        return stream.getvalue()
+
+    unsupported = entry.startswith("orjson") and policy == "allow_true"
+    reject = unsupported or case == "collision" or (
+        case != "literal" and policy in ("error", "allow_false")
+    )
+    if reject:
+        with pytest.raises(JSONEncodeError):
+            encode()
+    else:
+        result = stdlib_json.loads(encode())
+        if policy == "allow_true" and case != "literal":
+            if case == "float_key":
+                assert result == {"NaN": 1}
+            elif case == "set":
+                assert math.isnan(result["v"][0])
+            else:
+                assert math.isnan(result["v"])
+        else:
+            assert result == expected
+    if case == "callback":
+        assert calls == ([] if unsupported else [marker])
+
+
+def test_native_fast_path_special_key_provenance_and_callbacks():
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {"NaN": "literal", INF: NAN, "nested": ["NaN", NAN]}
+
+    data = {"NaN": 1, NAN: 2, "nested": [marker, {"Infinity": 3, INF: 4}]}
+    assert stdlib_json.loads(dumps(data, backend="json", default=convert)) == {
+        "NaN": 1, "null": 2,
+        "nested": [
+            {"NaN": "literal", "null": None, "nested": ["NaN", None]},
+            {"Infinity": 3, "null": 4},
+        ],
+    }
+    assert calls == [marker]
+    assert len(data) == 3
+
+
+def test_native_fast_path_quoted_tokens_and_nested_collisions():
+    data = {"s": 'quote: "NaN", slash: \\ Infinity', "v": [NAN, INF, -INF]}
+    for ensure_ascii in (True, False):
+        assert stdlib_json.loads(dumps(data, backend="json", ensure_ascii=ensure_ascii)) == {
+            "s": data["s"], "v": [None, None, None],
+        }
+    with pytest.raises(JSONEncodeError, match="collision"):
+        dumps({"outer": {NAN: 1, None: 2}}, backend="json")
