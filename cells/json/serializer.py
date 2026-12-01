@@ -11,7 +11,6 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
@@ -323,26 +322,25 @@ def _convert_mapping(
     skipkeys: bool,
 ) -> dict:
     """Filter keys, resolve key policy, then convert retained values. / 先过滤键，再处理键策略，最后转换保留成员的值。"""
-    result = None
+    result = {}
     null_key_present = False
+    changed = False
     error_mode = policy == "error"
     null_mode = policy == "null"
-    native_mode = policy == "native"
-
-    for index, (key, value) in enumerate(obj.items()):
-        # 1. Key policy / 键策略
+    for key, value in obj.items():
+        # @AI: Ordinary string keys need neither conversion nor type filtering.
+        # 普通字符串键无需转换或类型过滤。
         if type(key) is str:
             new_key = key
+            child_path = _policy_path(path, key) if error_mode else path
         else:
+            # A skipped key must never trigger value conversion or validation.
+            # 被跳过的键不得触发对应值的转换或校验。
             if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
-                # Preserve the processed prefix without repeating any callback.
-                # 保留已处理前缀，不重复执行回调。
-                if result is None:
-                    result = dict(islice(obj.items(), index))
+                changed = True
                 continue
-            new_key = _convert_key(
-                key, policy, _policy_path(path, key) if error_mode else path, recursive
-            )
+            child_path = _policy_path(path, key) if error_mode else path
+            new_key = _convert_key(key, policy, child_path, recursive)
 
         # JSON keys are strings; None and "null" share the same encoded key.
         # JSON 对象键为字符串；None 与 "null" 的编码键相同。
@@ -351,23 +349,10 @@ def _convert_mapping(
                 raise JSONEncodeError(key, f"non-finite/null dict key collision at {path}")
             null_key_present = True
 
-        # 2. Value policy / 值策略
-        kind = type(value)
-        if value is None or kind in (str, int, bool):
-            child = value
-        elif kind is float and (native_mode or math.isfinite(value)):
-            child = value
-        else:
-            child = convert(value, _policy_path(path, key) if error_mode else path)
-
-        # 3. Copy on first change / 首次变化时复制
-        if result is None:
-            if new_key is key and child is value:
-                continue
-            result = dict(islice(obj.items(), index))
+        child = convert(value, child_path)
         result[new_key] = child
-
-    return obj if result is None else result
+        changed |= new_key is not key or child is not value
+    return result if changed else obj
 
 
 def _convert_sequence(
