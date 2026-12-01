@@ -385,3 +385,31 @@ def test_mapping_copy_preserves_skips_and_normalized_keys():
     assert list(stdlib_json.loads(output).items()) == [
         ("first", 1.2), ("null", 2), ("last", 3),
     ]
+
+
+
+@pytest.mark.parametrize("policy", ["null", "error"])
+def test_independent_stdlib_paths_keep_default_and_native_keys(policy):
+    """The dedicated paths preserve the same callback and key contracts. / 独立路径保持回调及键契约。"""
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {"nested": [1.5, 2], "NaN": "Infinity"}
+
+    data = {"first": marker, True: 3, 4: "last"}
+    result = stdlib_json.loads(dumps(data, backend="json", default=convert, non_finite=policy))
+    assert result == {"first": {"nested": [1.5, 2], "NaN": "Infinity"}, "true": 3, "4": "last"}
+    assert calls == [marker]
+
+
+def test_independent_recursive_and_native_paths():
+    """Recursive key conversion is opt-in; native float policy is unchanged. / 递归键转换为显式选项，原生浮点策略不变。"""
+    serializer = UniversalSerializer()
+    assert math.isnan(serializer.encode({"value": NAN})["value"])
+    assert stdlib_json.loads(serializer.dumps({NAN: 2}, recursive=True)) == {"null": 2}
+    assert stdlib_json.loads(serializer.dumps({True: 1}, allow_nan=True)) == {"true": 1}
+    assert math.isnan(stdlib_json.loads(serializer.dumps(NAN, allow_nan=True)))
+    with pytest.raises(JSONEncodeError, match=r"\$\.a\[1\]"):
+        serializer.dumps({"a": [0, NAN]}, non_finite="error")

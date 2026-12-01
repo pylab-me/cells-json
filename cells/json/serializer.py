@@ -291,7 +291,12 @@ def _normalize_null(obj: Any, default: Callable[[Any], Any], seen: set[int], ski
     """Normalize values and numeric keys without strict-mode or recursive-mode branches.
     归一化数值及数值键，不执行严格模式或显式递归模式的分支。
     """
-    if obj is None or isinstance(obj, (str, int, bool)):
+    kind = type(obj)
+    if kind is float:
+        return obj if math.isfinite(obj) else None
+    if obj is None or kind in (str, int, bool):
+        return obj
+    if isinstance(obj, (str, int, bool)):
         return obj
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
@@ -306,24 +311,48 @@ def _normalize_null(obj: Any, default: Callable[[Any], Any], seen: set[int], ski
             null_key_present = False
             changed = False
             for key, value in obj.items():
-                if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
-                    changed = True
-                    continue
-                new_key = None if isinstance(key, float) and not math.isfinite(key) else key
+                if type(key) is str:
+                    new_key = key
+                else:
+                    if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
+                        changed = True
+                        continue
+                    new_key = None if isinstance(key, float) and not math.isfinite(key) else key
                 # Distinct Python keys may encode to the same JSON null key.
                 # 不同 Python 键可能编码为同一个 JSON null 键。
                 if new_key is None or isinstance(new_key, str) and new_key == "null":
                     if null_key_present:
                         raise JSONEncodeError(key, "non-finite/null dict key collision at $")
                     null_key_present = True
-                child = _normalize_null(value, default, seen, skipkeys)
+                # Native scalars stay inside the current loop. / 原生标量在当前循环内处理。
+                value_type = type(value)
+                if value_type is float:
+                    child = value if math.isfinite(value) else None
+                elif value is None or value_type in (str, int, bool):
+                    child = value
+                else:
+                    child = _normalize_null(value, default, seen, skipkeys)
                 result[new_key] = child
                 changed |= child is not value or new_key is not key
             return result if changed else obj
 
         if isinstance(obj, (list, tuple)):
-            result = [_normalize_null(item, default, seen, skipkeys) for item in obj]
-            if all(a is b for a, b in zip(obj, result)):
+            # Copy only when normalization changes an item. / 仅在成员发生变化时复制。
+            result = None
+            for index, item in enumerate(obj):
+                item_type = type(item)
+                if item_type is float:
+                    child = item if math.isfinite(item) else None
+                elif item is None or item_type in (str, int, bool):
+                    child = item
+                else:
+                    child = _normalize_null(item, default, seen, skipkeys)
+                if result is None:
+                    if child is item:
+                        continue
+                    result = list(obj[:index])
+                result.append(child)
+            if result is None:
                 return obj
             return result if isinstance(obj, list) else tuple(result)
 
@@ -338,7 +367,14 @@ def _convert_strict(
     obj: Any, default: Callable[[Any], Any], seen: set[int], skipkeys: bool, path: str = "$",
 ) -> Any:
     """Reject non-finite values and keys with their paths. / 拒绝非有限值及键，并报告路径。"""
-    if obj is None or isinstance(obj, (str, int, bool)):
+    kind = type(obj)
+    if kind is float:
+        if not math.isfinite(obj):
+            raise _non_finite_error(obj, path)
+        return obj
+    if obj is None or kind in (str, int, bool):
+        return obj
+    if isinstance(obj, (str, int, bool)):
         return obj
     if isinstance(obj, float):
         if not math.isfinite(obj):
@@ -354,23 +390,47 @@ def _convert_strict(
             result = {}
             changed = False
             for key, value in obj.items():
-                if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
-                    changed = True
-                    continue
-                child_path = _policy_path(path, key)
-                if isinstance(key, float) and not math.isfinite(key):
-                    raise _non_finite_error(key, child_path, key=True)
-                child = _convert_strict(value, default, seen, skipkeys, child_path)
+                if type(key) is not str:
+                    if skipkeys and not isinstance(key, (str, int, float, bool, type(None))):
+                        changed = True
+                        continue
+                    if isinstance(key, float) and not math.isfinite(key):
+                        raise _non_finite_error(key, _policy_path(path, key), key=True)
+                # Format paths only when descending or reporting errors.
+                # 仅在深入子对象或报错时构造路径。
+                value_type = type(value)
+                if value_type is float:
+                    if not math.isfinite(value):
+                        raise _non_finite_error(value, _policy_path(path, key))
+                    child = value
+                elif value is None or value_type in (str, int, bool):
+                    child = value
+                else:
+                    child = _convert_strict(value, default, seen, skipkeys, _policy_path(path, key))
                 result[key] = child
                 changed |= child is not value
             return result if changed else obj
 
         if isinstance(obj, (list, tuple)):
-            result = [
-                _convert_strict(item, default, seen, skipkeys, f"{path}[{index}]")
-                for index, item in enumerate(obj)
-            ]
-            if all(a is b for a, b in zip(obj, result)):
+            # Finite native scalars do not need path strings or recursive calls.
+            # 有限原生标量不需要路径字符串或递归调用。
+            result = None
+            for index, item in enumerate(obj):
+                item_type = type(item)
+                if item_type is float:
+                    if not math.isfinite(item):
+                        raise _non_finite_error(item, f"{path}[{index}]")
+                    child = item
+                elif item is None or item_type in (str, int, bool):
+                    child = item
+                else:
+                    child = _convert_strict(item, default, seen, skipkeys, f"{path}[{index}]")
+                if result is None:
+                    if child is item:
+                        continue
+                    result = list(obj[:index])
+                result.append(child)
+            if result is None:
                 return obj
             return result if isinstance(obj, list) else tuple(result)
 
