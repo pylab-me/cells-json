@@ -206,7 +206,7 @@ class UniversalSerializer:
         字典键字符串化；循环引用遵循 fail_on_circular；非有限值仍保留为
         Python float，由 dump/dumps 应用输出策略。
         """
-        return _convert_recursive(obj, self.default, "native", set(), False, self._fail_on_circular)
+        return _serialize_recursive(obj, self.default, set(), self._fail_on_circular)
 
     def dumps(
         self,
@@ -436,6 +436,30 @@ def _convert_strict(
         seen.remove(identity)
 
 
+# Pure object conversion / 纯对象转换
+def _serialize_recursive(
+    obj: Any, default: Callable[[Any], Any], seen: set[int], fail_on_circular: bool,
+) -> Any:
+    """Explicit conversion without encoding policy. / 不带编码策略的显式对象转换。"""
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    identity = id(obj)
+    if identity in seen:
+        if fail_on_circular:
+            raise CircularReferenceError(obj)
+        return f"<CircularReference {type(obj).__name__}>"
+    seen.add(identity)
+    try:
+        if isinstance(obj, dict):
+            return {str(key): _serialize_recursive(value, default, seen, fail_on_circular)
+                    for key, value in obj.items()}
+        if isinstance(obj, (list, tuple, set)):
+            return [_serialize_recursive(value, default, seen, fail_on_circular) for value in obj]
+        return _serialize_recursive(default(obj), default, seen, fail_on_circular)
+    finally:
+        seen.remove(identity)
+
+
 # Explicit recursive conversion / 显式递归转换
 
 def _convert_recursive(
@@ -472,7 +496,7 @@ def _convert_recursive(
                 if isinstance(key, float) and not math.isfinite(key):
                     if policy == "error":
                         raise _non_finite_error(key, child_path, key=True)
-                    new_key = "null" if policy == "null" else str(key)
+                    new_key = "null" if policy == "null" else json.dumps(key)
                 else:
                     new_key = key if type(key) is str else str(key)
                 if key is None or new_key == "null":
@@ -591,7 +615,11 @@ def _normalize_encoded_null(text: str, source: Any, skipkeys: bool) -> str:
         if token[0] != '"':
             return "null"
         if token[1:-1] in _KEY_NAMES and _SPECIAL_KEY.match(text, match.start()):
-            if next(origins, False):
+            try:
+                numeric_key = next(origins)
+            except StopIteration:
+                raise JSONEncodeError(message="could not resolve special JSON key origin") from None
+            if numeric_key:
                 return '"null"'
         return token
 
@@ -613,6 +641,8 @@ def _native_null_dumps(obj: Any, encoder: json.JSONEncoder) -> str:
             converted = default(value)
             # Leave scalar values to the native encoder and output token check.
             # 回调产出的标量交由原生编码及 token 检查。
+            if type(converted) is float:
+                return converted
             if isinstance(converted, (dict, list, tuple)):
                 return _normalize_null(converted, None, set(), skipkeys)
             return converted
@@ -672,7 +702,10 @@ def _stdlib_dumps(obj: Any, **kwargs: Any) -> str:
             return _native_null_dumps(obj, encoder)
         encoder, converted = _prepare_stdlib_encoding(obj, **kwargs)
         result = encoder.encode(converted)
-        if separators is None or separators in ((",", ":"), (", ", ": "), (",", ": ")):
+        if (
+            (separators is None or separators in ((",", ":"), (", ", ": "), (",", ": ")))
+            and (not isinstance(indent, str) or not indent.strip())
+        ):
             _check_text_null_keys(result)
         return result
     except JSONEncodeError:

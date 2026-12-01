@@ -438,8 +438,7 @@ def test_non_finite_cross_path_matrix(entry, policy, case):
         result = stdlib_json.loads(encode())
         if policy == "allow_true" and case != "literal":
             if case == "float_key":
-                # Explicit recursive mode retains the historical str(key) behavior.
-                assert result == ({"nan": 1} if entry == "safe" else {"NaN": 1})
+                assert result == {"NaN": 1}
             elif case == "set":
                 assert math.isnan(result["v"][0])
             else:
