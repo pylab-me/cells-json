@@ -579,3 +579,27 @@ def test_stdlib_native_strict_keeps_collision_guard_and_skipkeys():
     assert dumps({marker: NAN, "ok": marker}, backend="json", skipkeys=True,
                  non_finite="error", default=convert) == '{"ok": 2}'
     assert calls == [marker]
+
+
+
+def test_streaming_null_keeps_values_keys_and_callback_count():
+    serializer = UniversalSerializer()
+    marker = object()
+    calls = []
+
+    def convert(value):
+        calls.append(value)
+        return {"v": NAN}
+
+    data = {"values": [1.0, 2.0, NAN, marker, (3.0, INF)], NAN: 4}
+    stream = io.StringIO()
+    serializer.dump(data, stream, default=convert)
+    assert stdlib_json.loads(stream.getvalue()) == {
+        "values": [1.0, 2.0, None, {"v": None}, [3.0, None]], "null": 4,
+    }
+    assert calls == [marker]
+    assert math.isnan(data["values"][2])
+    stream = io.StringIO()
+    with pytest.raises(JSONEncodeError, match="collision"):
+        serializer.dump({"values": [{None: 1, "null": 2}]}, stream)
+    assert stream.getvalue() == ""

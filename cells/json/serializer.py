@@ -340,12 +340,24 @@ def _normalize_null(obj: Any, default: Callable[[Any], Any] | None, seen: set[in
             return result if changed else obj
 
         if isinstance(obj, (list, tuple)):
-            result = [
-                item if type(item) in (str, int, bool) or item is None
-                else (item if math.isfinite(item) else None) if type(item) is float
-                else _normalize_null(item, default, seen, skipkeys)
-                for item in obj
-            ]
+            # Keep unchanged sequences, particularly before streaming.
+            # 未发生归一化的序列直接复用，避免流式写入前物化整个容器。
+            result = None
+            for index, item in enumerate(obj):
+                kind = type(item)
+                if kind is float:
+                    child = item if math.isfinite(item) else None
+                elif item is None or kind in (str, int, bool):
+                    child = item
+                else:
+                    child = _normalize_null(item, default, seen, skipkeys)
+                if result is None:
+                    if child is item:
+                        continue
+                    result = list(obj[:index])
+                result.append(child)
+            if result is None:
+                return obj
             return result if isinstance(obj, list) else tuple(result)
 
         return _normalize_null(default(obj), default, seen, skipkeys)
