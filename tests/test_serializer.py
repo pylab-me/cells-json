@@ -522,3 +522,33 @@ def run_all_tests():
 
 if __name__ == "__main__":
     run_all_tests()
+
+
+def test_json_serializable_base_slots_dataclass():
+    """Regression: base to_dict must not return {} for slots dataclasses."""
+    from dataclasses import dataclass
+
+    from cells.json.utils import JsonSerializable, json_serializable
+
+    @dataclass(frozen=True, slots=True)
+    class Point(JsonSerializable):
+        x: int
+        y: int
+
+    assert Point(1, 2).to_dict() == {"x": 1, "y": 2}
+    assert Point.from_dict(Point(1, 2).to_dict()) == Point(1, 2)
+
+    @json_serializable
+    @dataclass(frozen=True, slots=True)
+    class Size:
+        width: int
+
+    assert Size(3).to_dict() == {"width": 3}
+
+    class Plain(JsonSerializable):
+        __slots__ = ("name",)
+
+        def __init__(self):
+            self.name = "a"
+
+    assert Plain().to_dict() == {"name": "a"}

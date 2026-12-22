@@ -44,7 +44,7 @@ def worker(candidate):
                 if supports_policy:
                     options["non_finite"] = policy
 
-                def encode():
+                def encode(payload=payload, options=options):
                     return cells_json.dumps(payload, **options)
 
                 output = encode()
@@ -96,7 +96,7 @@ def worker(candidate):
         serializer.dump(payload, expected)
         assert json.loads(expected.getvalue()) == payload
 
-        def stream():
+        def stream(serializer=serializer, payload=payload):
             serializer.dump(payload, Sink())
 
         median = statistics.median(timeit.repeat(stream, repeat=5, number=10))
@@ -123,7 +123,7 @@ def worker(candidate):
         for name in ("finite", "mixed", "non_finite", "large"):
             payload = data[name]
 
-            def encode_default():
+            def encode_default(payload=payload):
                 return cells_json.dumps(payload, backend="orjson", ensure_ascii=False)
 
             expected = encode_default()

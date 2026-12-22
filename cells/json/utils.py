@@ -9,10 +9,33 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
+from .adapter import load as _load_stream
 from .serializer import UniversalSerializer, safe_json_dumps
 
 
 T = TypeVar("T")
+
+
+def _object_to_dict(obj: Any) -> dict:
+    """Extract instance state from dataclasses, slots, or __dict__.
+
+    Slots dataclasses have no __dict__; reading only __dict__ silently
+    returned {} for them, so state extraction must cover dataclass
+    fields and __slots__ as well.
+    """
+    fields = getattr(obj, "__dataclass_fields__", None)
+    if fields:
+        return {name: getattr(obj, name) for name in fields if hasattr(obj, name)}
+    result: dict = {}
+    for klass in type(obj).__mro__:
+        for slot in getattr(klass, "__slots__", ()) or ():
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            if hasattr(obj, slot):
+                result[slot] = getattr(obj, slot)
+    if hasattr(obj, "__dict__"):
+        result.update(obj.__dict__)
+    return result
 
 
 class JsonSerializable:
@@ -35,10 +58,7 @@ class JsonSerializable:
 
         :return: Dictionary representation of the object / 对象的字典表示
         """
-        result = {}
-        if hasattr(self, "__dict__"):
-            result.update(self.__dict__)
-        return result
+        return _object_to_dict(self)
 
     def to_json(self, **kwargs: Any) -> str:
         """Serialize an object to a JSON string / 将对象序列化为 JSON 字符串
@@ -76,19 +96,12 @@ def json_serializable(cls: type[T]) -> type[T]:  # noqa: UP047
     original_init = cls.__init__
 
     @wraps(original_init)
-    def __init__(self, *args, **kwargs):
+    def _wrapped_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
 
     def to_dict(self) -> dict:
         """Convert an object to a dictionary / 将对象转换为字典"""
-        result = {}
-        if hasattr(self, "__dict__"):
-            result.update(self.__dict__)
-        elif hasattr(self, "__slots__"):
-            for slot in self.__slots__:
-                if hasattr(self, slot):
-                    result[slot] = getattr(self, slot)
-        return result
+        return _object_to_dict(self)
 
     def to_json(self, **kwargs: Any) -> str:
         """Serialize an object to a JSON string / 将对象序列化为 JSON 字符串"""
@@ -100,7 +113,7 @@ def json_serializable(cls: type[T]) -> type[T]:  # noqa: UP047
         """Create an object from a dictionary / 从字典创建对象"""
         return cls(**data)
 
-    cls.__init__ = __init__
+    cls.__init__ = _wrapped_init
     cls.to_dict = to_dict
     cls.to_json = to_json
     cls.from_dict = from_dict
@@ -140,11 +153,9 @@ def load_json(filepath: str | Path, **kwargs: Any) -> Any:
         >>> print(data)
         {'name': 'Alice', 'age': 25}
     """
-    import json
-
     filepath = Path(filepath)
     with open(filepath, encoding="utf-8") as f:
-        return json.load(f, **kwargs)
+        return _load_stream(f, **kwargs)
 
 
 def prettify_json(data: Any, indent: int = 2, **kwargs: Any) -> str:

@@ -199,7 +199,7 @@ save_json({"enabled": True}, "output/settings.json", indent=2)
 data = load_json("output/settings.json")
 ```
 
-主接口 `dump()` / `load()` 操作已打开的流。UTF-8 文本流适用于两种后端。`save_json()` 自动创建父目录，并通过 `UniversalSerializer` 以 UTF-8 写入；`load_json()` 以 UTF-8 读取，并使用标准库 `json` 解析。
+主接口 `dump()` / `load()` 操作已打开的流。UTF-8 文本流适用于两种后端。`save_json()` 自动创建父目录，并通过 `UniversalSerializer` 以 UTF-8 写入；`load_json()` 以 UTF-8 读取，并通过与 `load()` 相同的适配器解析（orjson 优先；传 `backend="json"` 使用标准库后端）。
 
 其他辅助工具：
 

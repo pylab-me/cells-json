@@ -197,7 +197,7 @@ save_json({"enabled": True}, "output/settings.json", indent=2)
 data = load_json("output/settings.json")
 ```
 
-The main `dump()` / `load()` APIs operate on open streams. UTF-8 text streams work with both backends. `save_json()` creates parent directories and writes UTF-8 using `UniversalSerializer`; `load_json()` reads UTF-8 using standard-library `json`.
+The main `dump()` / `load()` APIs operate on open streams. UTF-8 text streams work with both backends. `save_json()` creates parent directories and writes UTF-8 using `UniversalSerializer`; `load_json()` reads UTF-8 through the same adapter as `load()` (orjson-first; pass `backend="json"` for the standard-library backend).
 
 Additional helpers:
 

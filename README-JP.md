@@ -199,7 +199,7 @@ save_json({"enabled": True}, "output/settings.json", indent=2)
 data = load_json("output/settings.json")
 ```
 
-主要 API の `dump()` / `load()` は、開かれたストリームを操作します。UTF-8 のテキストストリームは両バックエンドで使用できます。`save_json()` は親ディレクトリを作成し、`UniversalSerializer` を使って UTF-8 で書き込みます。`load_json()` は UTF-8 で読み込み、標準ライブラリの `json` で解析します。
+主要 API の `dump()` / `load()` は、開かれたストリームを操作します。UTF-8 のテキストストリームは両バックエンドで使用できます。`save_json()` は親ディレクトリを作成し、`UniversalSerializer` を使って UTF-8 で書き込みます。`load_json()` は UTF-8 で読み込み、`load()` と同じアダプターで解析します（orjson 優先。標準ライブラリのバックエンドは `backend="json"` を指定）。
 
 その他のヘルパー：
 
